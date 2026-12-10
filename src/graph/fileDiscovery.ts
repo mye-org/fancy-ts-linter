@@ -62,7 +62,7 @@ const expandFileStat = ({ resolved, stat, excludePatterns }: ExpandStatInput) =>
   B.match(
     () => [],
     () => [resolved],
-  )(stat.isFile() && isNotExcluded(excludePatterns)(resolved));
+  )(stat.isFile() && isTsSourceFile(resolved) && isNotExcluded(excludePatterns)(resolved));
 
 const expandStat = ({ resolved, stat, excludePatterns }: ExpandStatInput) =>
   B.match(
@@ -80,10 +80,16 @@ const expandStatWith =
   (stat: fs.Stats) =>
     expandStat({ resolved, stat, excludePatterns });
 
+const expandMissingPath = (resolved: string) =>
+  B.match(
+    () => [],
+    () => [resolved],
+  )(isTsSourceFile(resolved));
+
 const expandSinglePath = (excludePatterns: ReadonlyArray<string>) => (rawPath: string) => {
   const resolved = path.resolve(rawPath);
   return O.match(
-    () => [resolved],
+    () => expandMissingPath(resolved),
     expandStatWith({ resolved, excludePatterns }),
   )(O.fromNullable(fs.statSync(resolved, { throwIfNoEntry: false })));
 };

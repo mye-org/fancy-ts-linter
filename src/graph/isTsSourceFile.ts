@@ -4,12 +4,9 @@ export type IsTsSourceFile = (filePath: string) => boolean;
 
 const normalizeSlashes = (filePath: string) => filePath.replace(/\\/g, '/');
 
-const isDeclarationFile = (normalized: string) =>
-  normalized.endsWith('.d.ts') ||
-  normalized.endsWith('.d.mts') ||
-  normalized.endsWith('.d.cts');
+const isDeclarationFile = (normalized: string) => /\.d\.ts$/i.test(normalized);
 
-const hasTsExtension = (normalized: string) => /\.[cm]?tsx?$/i.test(normalized);
+const hasTsExtension = (normalized: string) => /\.ts$/i.test(normalized);
 
 export const isTsSourceFile = ((filePath) => {
   const normalized = normalizeSlashes(filePath);
