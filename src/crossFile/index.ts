@@ -16,6 +16,9 @@ import type {
 } from '../model/projectReport.js';
 import type { HintId, HintPriority, TypeInspector } from '../model/report.js';
 import { runDagSmellDetectors } from './dagSmells.js';
+import { detectOverConsolidatedModules } from './detectOverConsolidatedModules.js';
+import { detectOverFragmentedModules } from './detectOverFragmentedModules.js';
+import { detectTrappedCommonHelpers } from './detectTrappedCommonHelpers.js';
 import { runPatternDiscoveryDetectors } from './patternDiscovery.js';
 
 const isoHintId = iso<HintId>();
@@ -59,21 +62,24 @@ const collectAllHints = ({
   checker,
   inspector,
   options,
-}: RunAllCrossFileHintsInput) =>
-  sortHints([
+}: RunAllCrossFileHintsInput) => {
+  const minPatternOccurrences = isoOccurrenceCount.unwrap(options.minPatternOccurrences);
+  return sortHints([
     ...runDagSmellDetectors({
       dag,
       options: { minDirModules: isoModuleCount.unwrap(options.minDirModules) },
     }),
+    ...detectOverFragmentedModules(dag),
+    ...detectOverConsolidatedModules(dag),
+    ...detectTrappedCommonHelpers({ dag, minPatternOccurrences }),
     ...runPatternDiscoveryDetectors({
       dag,
       checker,
       inspector,
-      options: {
-        minPatternOccurrences: isoOccurrenceCount.unwrap(options.minPatternOccurrences),
-      },
+      options: { minPatternOccurrences },
     }),
   ]);
+};
 
 export const runAllCrossFileHints = ((input: RunAllCrossFileHintsInput) =>
   B.match(
