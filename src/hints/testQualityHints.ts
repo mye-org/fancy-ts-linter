@@ -7,6 +7,7 @@ import * as RA from 'fp-ts/lib/ReadonlyArray.js';
 import * as S from 'fp-ts/lib/string.js';
 import { iso } from 'newtype-ts';
 import * as ts from 'typescript';
+import { collectAstNodes } from '../compiler/collectAstNodes.js';
 import type {
   AgentHint,
   HintEvidence,
@@ -22,18 +23,8 @@ const isoHintId = iso<HintId>();
 const isoHintEvidence = iso<HintEvidence>();
 const isoHintSuggestion = iso<HintSuggestion>();
 
-const expandHeadNode =
-  ({ sf, queue }: { readonly sf: ts.SourceFile; readonly queue: ReadonlyArray<ts.Node> }) =>
-  (head: ts.Node): readonly [ts.Node, ReadonlyArray<ts.Node>] => [
-    head,
-    [...head.getChildren(sf), ...RA.dropLeft(1)(queue)],
-  ];
-
-const stepNodeQueue = (sf: ts.SourceFile) => (queue: ReadonlyArray<ts.Node>) =>
-  O.map(expandHeadNode({ sf, queue }))(RA.head(queue));
-
 const collectNodes = (sf: ts.SourceFile) => (root: ts.Node): ReadonlyArray<ts.Node> =>
-  RA.unfold(RA.of<ts.Node>(root), stepNodeQueue(sf));
+  collectAstNodes({ sf, root });
 
 type MakeTestHintInput = {
   readonly hintId: string;

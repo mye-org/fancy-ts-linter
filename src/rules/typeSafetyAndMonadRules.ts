@@ -18,17 +18,6 @@ const hasNullablePartLens = Lens.fromPath<RuleContext>()(['inspector', 'hasNulla
 const irBindingsLens = Lens.fromPath<RuleContext>()(['ir', 'bindings']);
 const hasRawPromiseLens = Lens.fromPath<RuleContext>()(['inspector', 'hasRawPromise']);
 
-const expandNode =
-  ({ sf, tail }: { readonly sf: ts.SourceFile; readonly tail: ReadonlyArray<ts.Node> }) =>
-  (head: ts.Node) =>
-    [head, [...head.getChildren(sf), ...tail]] as const;
-
-const stepNodeQueue = (sf: ts.SourceFile) => (queue: ReadonlyArray<ts.Node>) =>
-  O.map(expandNode({ sf, tail: queue.slice(1) }))(RA.head(queue));
-
-const collectAllNodes = (sf: ts.SourceFile) => (root: ts.Node): ReadonlyArray<ts.Node> =>
-  RA.unfold([root], stepNodeQueue(sf));
-
 type SafetyErrorInput = {
   readonly ruleId: string;
   readonly category: DiagnosticError['category'];
@@ -272,7 +261,7 @@ const checkNestedSpreads = (ctx: RuleContext) =>
   flow(RA.filter(isNestedSpreadObjectNode), RA.map(makeNestedSpreadError(ctx)));
 
 export const checkTypeSafetyAndMonadRules = ((ctx: RuleContext): ReadonlyArray<DiagnosticError> => {
-  const nodes = collectAllNodes(ctx.sourceFile)(ctx.sourceFile);
+  const nodes = ctx.nodes;
   return [
     ...ctx.tscErrors,
     ...checkTypeHoles(ctx)(nodes),

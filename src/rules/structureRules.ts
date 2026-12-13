@@ -162,17 +162,17 @@ const checkBindingSatisfies = (ctx: RuleContext) => (b: BindingInfo) =>
         category: 'export-satisfies',
         node: b.declaration,
         message: `Exported function \`${b.name}\` must use the \`satisfies\` keyword to specify its function type and return type.`,
-        fixGuidance:
-          'Append `satisfies ExportedFnType` (e.g. `(input: Input) => Output`) after the exported function.',
+        fixGuidance: `Append \`satisfies ExportedFnType\` matching inferred signature \`${b.signature}\`.`,
       }),
     ],
     constant(RA.empty),
   )(hasValidSatisfiesType(ctx)(b));
 
-const checkExportedBinding = (ctx: RuleContext) => (b: BindingInfo) => [
-  ...checkBindingFnKind(ctx)(b),
-  ...checkBindingSatisfies(ctx)(b),
-];
+const checkExportedBinding = (ctx: RuleContext) => (b: BindingInfo) =>
+  B.match(
+    () => checkBindingFnKind(ctx)(b),
+    () => checkBindingSatisfies(ctx)(b),
+  )(isAllowedExportKind(b.kind));
 
 const isExportedBinding = (b: BindingInfo) => b.visibility === 'exported';
 
@@ -194,7 +194,7 @@ const toDisallowedStatementError = (ctx: RuleContext) => (stmt: ts.Statement) =>
     category: 'structure',
     node: stmt,
     message:
-      'Disallowed top-level declaration. Only imports, types, private const functions/optics/matchers, and one exported function are allowed.',
+      'Disallowed top-level declaration. Only imports, types, private const functions/optics/matchers/immutable constants, and one exported function are allowed.',
     fixGuidance:
       'Convert to `type` / `export type` or a private `const` unary arrow function / `flow`.',
   });
@@ -205,17 +205,53 @@ const checkDisallowedTopLevelStatements = (ctx: RuleContext) =>
     RA.map(toDisallowedStatementError(ctx)),
   )(sourceFileStatementsLens.get(ctx));
 
+const isAsConstExpr = (expr: ts.Expression): expr is ts.AsExpression =>
+  ts.isAsExpression(expr) &&
+  ts.isTypeReferenceNode(expr.type) &&
+  ts.isIdentifier(expr.type.typeName) &&
+  expr.type.typeName.text === 'const';
+
+const isPrimitiveLiteralExpr = (expr: ts.Expression) =>
+  ts.isStringLiteral(expr) ||
+  ts.isNoSubstitutionTemplateLiteral(expr) ||
+  ts.isNumericLiteral(expr) ||
+  ts.isRegularExpressionLiteral(expr) ||
+  expr.kind === ts.SyntaxKind.TrueKeyword ||
+  expr.kind === ts.SyntaxKind.FalseKeyword;
+
+const isSignedNumericLiteral = (expr: ts.Expression) =>
+  ts.isPrefixUnaryExpression(expr) &&
+  (expr.operator === ts.SyntaxKind.MinusToken || expr.operator === ts.SyntaxKind.PlusToken) &&
+  ts.isNumericLiteral(expr.operand);
+
+const isImmutablePropInit = (prop: ts.ObjectLiteralElementLike): boolean =>
+  ts.isPropertyAssignment(prop) && isPureImmutableConstantExpr(prop.initializer);
+
+const isPureImmutableConstantExpr = (raw: ts.Expression): boolean => {
+  const expr = unwrapParens(raw);
+  return (
+    isPrimitiveLiteralExpr(expr) ||
+    isSignedNumericLiteral(expr) ||
+    (isAsConstExpr(expr) && isPureImmutableConstantExpr(expr.expression)) ||
+    (ts.isSatisfiesExpression(expr) && isPureImmutableConstantExpr(expr.expression)) ||
+    (ts.isArrayLiteralExpression(expr) && RA.every(isPureImmutableConstantExpr)(expr.elements)) ||
+    (ts.isObjectLiteralExpression(expr) && RA.every(isImmutablePropInit)(expr.properties))
+  );
+};
+
 const isDisallowedOtherBinding = (b: BindingInfo) =>
-  b.visibility !== 'exported' && b.kind === 'other';
+  b.visibility !== 'exported' &&
+  b.kind === 'other' &&
+  !O.exists(isPureImmutableConstantExpr)(b.initializer);
 
 const toDisallowedOtherBindingError = (ctx: RuleContext) => (b: BindingInfo) =>
   makeStructureError(ctx)({
     ruleId: 'no-disallowed-top-level',
     category: 'structure',
     node: b.declaration,
-    message: `Top-level constant \`${b.name}\` is not a unary function, \`flow\`, Optic, ADT matcher, or typeclass instance.`,
+    message: `Top-level constant \`${b.name}\` is not a unary function, \`flow\`, Optic, ADT matcher, typeclass instance, or pure immutable constant.`,
     fixGuidance:
-      'Inline into a domain type/function, convert to a unary function/Optic, or lift into a module parameter.',
+      'Use a pure immutable literal/`as const` constant, inline into a domain function, convert to a unary function/Optic, or lift into a module parameter.',
   });
 
 const checkDisallowedOtherBindings = (ctx: RuleContext) =>

@@ -35,6 +35,9 @@ const categoryWeight = (c: HintCategory) => {
     'declarative-combinator': 6,
     optic: 7,
     'inference-hygiene': 8,
+    'test-coverage': 9,
+    'test-design': 10,
+    'test-code-smell': 11,
   };
   return weights[c];
 };

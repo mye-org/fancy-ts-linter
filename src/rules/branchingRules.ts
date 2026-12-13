@@ -1,3 +1,4 @@
+import * as B from 'fp-ts/lib/boolean.js';
 import { flow } from 'fp-ts/lib/function.js';
 import * as O from 'fp-ts/lib/Option.js';
 
@@ -13,19 +14,6 @@ const isoFixGuidance = iso<FixGuidance>();
 
 export type RuleRunner = (ctx: RuleContext) => ReadonlyArray<DiagnosticError>;
 
-const expandHeadNode =
-  ({ sf, queue }: { readonly sf: ts.SourceFile; readonly queue: ReadonlyArray<ts.Node> }) =>
-  (head: ts.Node): readonly [ts.Node, ReadonlyArray<ts.Node>] => [
-    head,
-    [...head.getChildren(sf), ...RA.dropLeft(1)(queue)],
-  ];
-
-const stepNodeQueue = (sf: ts.SourceFile) => (queue: ReadonlyArray<ts.Node>) =>
-  O.map(expandHeadNode({ sf, queue }))(RA.head(queue));
-
-const collectAllNodes = (sf: ts.SourceFile) =>
-  RA.unfold(RA.of<ts.Node>(sf), stepNodeQueue(sf));
-
 type BranchErrorInput = {
   readonly ruleId: string;
   readonly node: ts.Node;
@@ -35,7 +23,8 @@ type BranchErrorInput = {
 
 const makeBranchError =
   (ctx: RuleContext) =>
-  ({ ruleId, node, message, fixGuidance }: BranchErrorInput): DiagnosticError => ({    ruleId: isoRuleId.wrap(ruleId),
+  ({ ruleId, node, message, fixGuidance }: BranchErrorInput): DiagnosticError => ({
+    ruleId: isoRuleId.wrap(ruleId),
     category: 'branching',
     location: ctx.inspector.getLocation(ctx.sourceFile)(node),
     message: isoDiagMsg.wrap(message),
@@ -78,17 +67,25 @@ const toNoNullishError = (ctx: RuleContext) => (n: ts.Node) =>
 const checkNoNullishOperators = (ctx: RuleContext) =>
   flow(RA.filter(isNullishOperatorNode), RA.map(toNoNullishError(ctx)));
 
+const resolveAliasedSymbol = (checker: ts.TypeChecker) => (sym: ts.Symbol) =>
+  B.match(
+    () => sym,
+    () => checker.getAliasedSymbol(sym),
+  )((sym.flags & ts.SymbolFlags.Alias) !== 0);
+
 const isTsPatternDecl = (d: ts.Declaration) =>
   d.getSourceFile().fileName.includes('ts-pattern');
 
-const isTsPatternSymbol = (sym: ts.Symbol) =>
-  sym.declarations !== undefined && RA.exists(isTsPatternDecl)(sym.declarations);
+const isTsPatternSymbol = (checker: ts.TypeChecker) => (sym: ts.Symbol) => {
+  const resolved = resolveAliasedSymbol(checker)(sym);
+  return resolved.declarations !== undefined && RA.exists(isTsPatternDecl)(resolved.declarations);
+};
 
-const isTsPatternMatchRoot = (ctx: RuleContext) => (n: ts.Node) =>
+const isTsPatternMatchRoot = (ctx: RuleContext) => (n: ts.Node): n is ts.CallExpression =>
   ts.isCallExpression(n) &&
   ts.isIdentifier(n.expression) &&
   n.expression.text === 'match' &&
-  O.exists(isTsPatternSymbol)(liftNullable(ctx.checker.getSymbolAtLocation(n.expression)));
+  O.exists(isTsPatternSymbol(ctx.checker))(liftNullable(ctx.checker.getSymbolAtLocation(n.expression)));
 
 const isPropAccessOfNode =
   (node: ts.Node) =>
@@ -108,35 +105,65 @@ const stepChainedCall = (node: ts.Node) =>
 const isTerminalMethod = (name: string) =>
   name === 'exhaustive' || name === 'run' || name === 'otherwise';
 
-const isExhaustiveMethod = (name: string) => name === 'exhaustive';
-
 const collectChainedMethods = (node: ts.Node) => RA.unfold(node, stepChainedCall);
 
-const endsInExhaustive = flow(
-  collectChainedMethods,
-  RA.findFirst(isTerminalMethod),
-  O.exists(isExhaustiveMethod),
-);
+const findTerminalMethod = flow(collectChainedMethods, RA.findFirst(isTerminalMethod));
+
+const isDiscriminantProp = (p: ts.Symbol) =>
+  p.getName() === '_tag' || p.getName() === 'kind' || p.getName() === 'type';
+
+const hasDiscriminantProp = (member: ts.Type) =>
+  RA.some(isDiscriminantProp)(member.getProperties());
+
+const isStringOrNumberLiteralType = (t: ts.Type) =>
+  (t.flags & (ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral)) !== 0;
+
+const isPlainBooleanType = (t: ts.Type) => (t.flags & ts.TypeFlags.Boolean) !== 0;
+
+const isClosedUnionType = (t: ts.Type) =>
+  t.isUnion() &&
+  !isPlainBooleanType(t) &&
+  (RA.every(hasDiscriminantProp)(t.types) ||
+    (t.types.length <= 20 && RA.every(isStringOrNumberLiteralType)(t.types)));
+
+const isClosedUnionExpr = (checker: ts.TypeChecker) => (arg: ts.Expression) =>
+  isClosedUnionType(checker.getTypeAtLocation(arg));
+
+const matchesClosedUnion = (ctx: RuleContext) => (call: ts.CallExpression) =>
+  O.exists(isClosedUnionExpr(ctx.checker))(RA.head(call.arguments));
+
+const isAllowedTerminal = (ctx: RuleContext) => (call: ts.CallExpression) => (terminal: string) =>
+  terminal === 'exhaustive' || (terminal === 'otherwise' && !matchesClosedUnion(ctx)(call));
 
 const isNonExhaustiveTsPatternMatch =
   (ctx: RuleContext) =>
   (n: ts.Node): n is ts.CallExpression =>
-    isTsPatternMatchRoot(ctx)(n) && !endsInExhaustive(n);
+    isTsPatternMatchRoot(ctx)(n) &&
+    !O.exists(isAllowedTerminal(ctx)(n))(findTerminalMethod(n));
+
+const isOtherwiseTerminal = (terminal: string) => terminal === 'otherwise';
+
+const tsPatternFixGuidance = (n: ts.CallExpression) =>
+  B.match(
+    () =>
+      'Terminate the `ts-pattern` chain with `.exhaustive()` (or `.otherwise(...)` when matching an open/non-union type) instead of `.run()`.',
+    () =>
+      'This `match(...)` targets a closed union/ADT; replace `.otherwise(...)` with explicit `.with(...)` cases and `.exhaustive()`.',
+  )(O.exists(isOtherwiseTerminal)(findTerminalMethod(n)));
 
 const toTsPatternExhaustiveError = (ctx: RuleContext) => (n: ts.CallExpression) =>
   makeBranchError(ctx)({
     ruleId: 'ts-pattern-exhaustive',
     node: n,
     message: '`ts-pattern` `match(...)` chain must terminate with `.exhaustive()`.',
-    fixGuidance:
-      'Replace `.otherwise(...)` / `.run()` with explicit `.with(...)` cases and `.exhaustive()`.',
+    fixGuidance: tsPatternFixGuidance(n),
   });
 
 const checkTsPatternExhaustive = (ctx: RuleContext) =>
   flow(RA.filter(isNonExhaustiveTsPatternMatch(ctx)), RA.map(toTsPatternExhaustiveError(ctx)));
 
 export const checkBranchingRules = ((ctx: RuleContext): ReadonlyArray<DiagnosticError> => {
-  const nodes = collectAllNodes(ctx.sourceFile);
+  const nodes = ctx.nodes;
   return [
     ...checkNoTernary(ctx)(nodes),
     ...checkNoNullishOperators(ctx)(nodes),

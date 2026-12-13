@@ -10,6 +10,7 @@ import { Lens } from 'monocle-ts';
 import { iso } from 'newtype-ts';
 import * as ts from 'typescript';
 import { match } from 'ts-pattern';
+import { collectAstNodes } from '../compiler/collectAstNodes.js';
 import type {
   BindingAnnotationKind,
   BindingInfo,
@@ -81,18 +82,8 @@ const typeFlowEdgeEq = Eq.contramap(typeFlowEdgeKey)(
   }),
 );
 
-const stepCollectNodes =
-  ({ sf, tail }: { readonly sf: ts.SourceFile; readonly tail: ReadonlyArray<ts.Node> }) =>
-  (head: ts.Node): readonly [ts.Node, ReadonlyArray<ts.Node>] =>
-    [head, [...tail, ...head.getChildren(sf)]];
-
-const unfoldNodes =
-  (sf: ts.SourceFile) =>
-  (queue: ReadonlyArray<ts.Node>): O.Option<readonly [ts.Node, ReadonlyArray<ts.Node>]> =>
-    O.map(stepCollectNodes({ sf, tail: RA.dropLeft(1)(queue) }))(RA.head(queue));
-
 const collectNodes = (sf: ts.SourceFile) => (root: ts.Node) =>
-  RA.unfold([root], unfoldNodes(sf));
+  collectAstNodes({ sf, root });
 
 const isExportKeyword = (m: ts.ModifierLike) => m.kind === ts.SyntaxKind.ExportKeyword;
 
@@ -116,9 +107,7 @@ const readNamedBindingText = (spec: ts.ImportSpecifier) => namedNodeText.get(spe
 const mapNamedImports = (nb: ts.NamedImports) => RA.map(readNamedBindingText)(nb.elements);
 
 const extractNamedImportsFromBindings = (nb: ts.NamedImportBindings) =>
-  match(nb)
-    .when(ts.isNamedImports, mapNamedImports)
-    .otherwise(constant(RA.empty));
+  O.match(constant(RA.empty), mapNamedImports)(O.fromPredicate(ts.isNamedImports)(nb));
 
 const extractNamedImports = (clause: ts.ImportClause) =>
   O.match(

@@ -8,7 +8,7 @@ import * as S from 'fp-ts/lib/string.js';
 import { Lens } from 'monocle-ts';
 import { iso } from 'newtype-ts';
 import * as ts from 'typescript';
-import { match, P } from 'ts-pattern';
+import { match } from 'ts-pattern';
 import type {
   CodeSnippet,
   ColumnNumber,
@@ -177,9 +177,6 @@ const isContainerName = (name: string) =>
 const isOptionOrEffectContainer = (t: ts.Type) =>
   O.exists(isContainerName)(getTypeSymbolName(t));
 
-const isVoidCallReturn = (type: ts.Type) =>
-  hasVoidFlag(type) && RA.isNonEmpty(type.getCallSignatures());
-
 const isUnionType = (t: ts.Type) => t.isUnion();
 
 const readUnionMembers = (t: ts.UnionType) => t.types;
@@ -215,11 +212,8 @@ const unfoldNullableStep = (
 
 const isTrue = (b: boolean) => b;
 
-const hasNullablePart = (checker: ts.TypeChecker) => (type: ts.Type): boolean =>
-  B.match(
-    () => RA.some(isTrue)(RA.unfold([type], unfoldNullableStep)),
-    constant(false),
-  )(Boolean(checker) && isVoidCallReturn(type));
+const hasNullablePart = (_checker: ts.TypeChecker) => (type: ts.Type): boolean =>
+  RA.some(isTrue)(RA.unfold([type], unfoldNullableStep));
 
 const isPromiseName = (n: string) => n === 'Promise' || n === 'PromiseLike';
 const isPromiseType = (t: ts.Type) => O.exists(isPromiseName)(getTypeSymbolName(t));
@@ -261,16 +255,23 @@ const unfoldRawPromiseStep =
 const hasRawPromise = (checker: ts.TypeChecker) => (type: ts.Type): boolean =>
   RA.some(isTrue)(RA.unfold([type], unfoldRawPromiseStep(checker)));
 
-const isBoundaryLiftCall = (_checker: ts.TypeChecker) => (node: ts.Node): boolean =>
-  ts.isCallExpression(node) &&
-  ts.isPropertyAccessExpression(node.expression) &&
-  RA.elem(S.Eq)(propAccessNameText.get(node.expression))([
+const isBoundaryLiftName = (name: string) =>
+  RA.elem(S.Eq)(name)([
     'fromNullable',
     'fromNullableK',
     'tryCatch',
     'tryCatchK',
+    'fromTask',
+    'fromIO',
     'of',
   ]);
+
+const isBoundaryLiftCallee = (expr: ts.Expression) =>
+  (ts.isPropertyAccessExpression(expr) && isBoundaryLiftName(propAccessNameText.get(expr))) ||
+  (ts.isIdentifier(expr) && isBoundaryLiftName(expr.text));
+
+const isBoundaryLiftCall = (_checker: ts.TypeChecker) => (node: ts.Node): boolean =>
+  ts.isCallExpression(node) && isBoundaryLiftCallee(node.expression);
 
 const matchesEffectKey = (name: string) => (e: readonly [string, string]) => e[0] === name;
 
@@ -297,13 +298,8 @@ const collectEffectsForName =
       entryToArray,
     )(findEffectEntry(name));
 
-const unwrapOptEffects = ({ checker, type }: CheckerType) =>
-  O.match(constant(RA.empty), collectEffectsForName({ checker, type }));
-
 const collectEffectsFromType = (checker: ts.TypeChecker) => (type: ts.Type): ReadonlyArray<string> =>
-  match(getTypeSymbolName(type))
-    .with(P.when(O.isSome), unwrapOptEffects({ checker, type }))
-    .otherwise(constant(RA.empty));
+  O.match(constant(RA.empty), collectEffectsForName({ checker, type }))(getTypeSymbolName(type));
 
 const dedupeStrings = RA.uniq(S.Eq);
 

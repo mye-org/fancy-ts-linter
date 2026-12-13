@@ -13,16 +13,6 @@ const isoHintSuggestion = iso<HintSuggestion>();
 
 export type HintRunner = (ctx: RuleContext) => ReadonlyArray<AgentHint>;
 
-type QueueContext = {
-  readonly sf: ts.SourceFile;
-  readonly queue: ReadonlyArray<ts.Node>;
-};
-
-type HeadContext = {
-  readonly sf: ts.SourceFile;
-  readonly head: ts.Node;
-};
-
 type FlowStepInput = {
   readonly ctx: RuleContext;
   readonly b: BindingInfo;
@@ -44,24 +34,6 @@ const bindingLineLens = Lens.fromPath<BindingInfo>()(['location', 'line']);
 const bindingColLens = Lens.fromPath<BindingInfo>()(['location', 'column']);
 const bindingEffectsLens = Lens.fromProp<BindingInfo>()('effects');
 const ctxBindingsLens = Lens.fromPath<RuleContext>()(['ir', 'bindings']);
-
-const withChildren =
-  ({ sf, head }: HeadContext) =>
-  (tail: ReadonlyArray<ts.Node>) =>
-    [head, [...head.getChildren(sf), ...tail]] as const;
-
-const expandHead =
-  ({ sf, queue }: QueueContext) =>
-  (head: ts.Node) =>
-    O.map(withChildren({ sf, head }))(RA.tail(queue));
-
-const unfoldNodeQueue =
-  (sf: ts.SourceFile) =>
-  (queue: ReadonlyArray<ts.Node>) =>
-    O.chain(expandHead({ sf, queue }))(RA.head(queue));
-
-const collectAllNodes = (sf: ts.SourceFile) => (root: ts.Node) =>
-  RA.unfold([root], unfoldNodeQueue(sf));
 
 const makeFlowLengthHint = ({ b, steps, maxFlowSteps }: FlowLengthHintInput) => {
   const hints: ReadonlyArray<AgentHint> = [
@@ -203,10 +175,8 @@ const checkCurriedRoot = (ctx: RuleContext) => (n: ts.ArrowFunction) => {
 const checkNodeCurryChain = (ctx: RuleContext) => (n: ts.Node) =>
   O.match(RA.zero<AgentHint>, checkCurriedRoot(ctx))(O.fromPredicate(isCurriedRoot)(n));
 
-const checkDeepCurryChain = (ctx: RuleContext) => {
-  const nodes = collectAllNodes(ctx.sourceFile)(ctx.sourceFile);
-  return RA.chain(checkNodeCurryChain(ctx))(nodes);
-};
+const checkDeepCurryChain = (ctx: RuleContext) =>
+  RA.chain(checkNodeCurryChain(ctx))(ctx.nodes);
 
 export const detectDddAndArityHints = ((ctx: RuleContext): ReadonlyArray<AgentHint> => [
   ...checkLongFlows(ctx),

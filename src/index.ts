@@ -9,6 +9,7 @@ import * as S from 'fp-ts/lib/string.js';
 import { constant, flow } from 'fp-ts/lib/function.js';
 import * as path from 'node:path';
 import * as ts from 'typescript';
+import { collectAstNodes } from './compiler/collectAstNodes.js';
 import { loadTargetProgram, type LoadedProgram } from './compiler/programLoader.js';
 import { createTypeInspector } from './compiler/typeUtils.js';
 import { runAllCrossFileHints } from './crossFile/index.js';
@@ -163,6 +164,7 @@ const analyzeSourceFile = ({
   });
   const ctx: RuleContext = {
     sourceFile: sf,
+    nodes: collectAstNodes({ sf, root: sf }),
     checker: loaded.checker,
     inspector,
     ir,

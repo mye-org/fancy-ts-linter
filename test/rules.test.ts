@@ -149,4 +149,153 @@ describe('export-requires-satisfies rule', () => {
     expect(report.errors).toEqual([]);
     expect(report.passed).toBe(true);
   });
+
+  it('includes inferred signature in export-requires-satisfies fixGuidance and omits it on non-function exports', () => {
+    const fnReport = analyzeSnippet('export const inc = (n: number) => n + 1;\n');
+    const satisfiesErr = fnReport.errors.find((e) => String(e.ruleId) === 'export-requires-satisfies');
+    expect(satisfiesErr).toBeDefined();
+    expect(String(satisfiesErr?.fixGuidance)).toContain('(n: number) => number');
+
+    const nonFnReport = analyzeSnippet('export const answer = 42;\n');
+    expect(nonFnReport.errors.some((e) => String(e.ruleId) === 'single-exported-function')).toBe(true);
+    expect(nonFnReport.errors.some((e) => String(e.ruleId) === 'export-requires-satisfies')).toBe(false);
+  });
+});
+
+describe('AI-agent lint-loop improvements', () => {
+  it('allows pure immutable top-level constants while still flagging call-computed non-function constants', () => {
+    const okReport = analyzeSnippet(`
+      export type Lookup = (k: 'a' | 'b') => number;
+      const WEIGHTS = { a: 1, b: 2 } as const;
+      const TAG_RE = /^[a-z]+$/;
+      const ITEMS = ['a', 'b'] as const;
+      const checkTag = (s: string) => TAG_RE.test(s);
+      export const main = ((k: 'a' | 'b') => (checkTag(ITEMS[0]) ? WEIGHTS[k] : 0)) satisfies Lookup;
+    `.replace('(checkTag(ITEMS[0]) ? WEIGHTS[k] : 0)', 'WEIGHTS[k]'));
+    expect(okReport.errors).toEqual([]);
+    expect(okReport.passed).toBe(true);
+
+    const badReport = analyzeSnippet(`
+      export type GetVal = (n: number) => number;
+      const computed = Math.max(1, 2);
+      export const main = ((n: number) => n + computed) satisfies GetVal;
+    `);
+    expect(badReport.errors.some((e) => String(e.ruleId) === 'no-disallowed-top-level')).toBe(true);
+  });
+
+  it('allows destructuring projections, lazy thunks in alt/tryCatch, and deduplicates inline eta errors with callee name', () => {
+    const okReport = analyzeSnippet(`
+      export type Item = { readonly name: string };
+      export type GetNames = (items: ReadonlyArray<Item>) => ReadonlyArray<string>;
+      const alt = <A>(fallback: () => A) => (val: A) => val;
+      const firstOf = (pair: readonly [string, number]) => pair[0];
+      const getNames = (items: ReadonlyArray<Item>) => items.map(({ name }) => name);
+      const withFallback = (s: string) => alt(() => s)(firstOf([s, 1]));
+      export const main = ((items: ReadonlyArray<Item>) => getNames(items).map(withFallback)) satisfies GetNames;
+    `);
+    expect(okReport.errors).toEqual([]);
+    expect(okReport.passed).toBe(true);
+
+    const etaReport = analyzeSnippet(`
+      export type IncAll = (ns: ReadonlyArray<number>) => ReadonlyArray<number>;
+      const inc = (n: number) => n + 1;
+      export const main = ((ns: ReadonlyArray<number>) => ns.map((n) => inc(n))) satisfies IncAll;
+    `);
+    const etaErrors = etaReport.errors.filter((e) => String(e.ruleId) === 'no-eta-reducible');
+    const inlineErrors = etaReport.errors.filter((e) => String(e.ruleId) === 'no-inline-lambda');
+    expect(etaErrors.length).toBe(1);
+    expect(inlineErrors.length).toBe(0);
+    expect(String(etaErrors[0]?.fixGuidance)).toContain('`inc`');
+  });
+
+  it('emits SyntaxKind-specific fixGuidance for imperative constructs and sorts errors deterministically', () => {
+    const report = analyzeOne('test/fixtures/violations/imperativeOrder.ts');
+    const ifErr = report.errors.find(
+      (e) => String(e.ruleId) === 'no-imperative-constructs' && String(e.message).includes('IfStatement'),
+    );
+    expect(String(ifErr?.fixGuidance)).toContain('Replace `if`');
+
+    const asyncErr = report.errors.find(
+      (e) => String(e.ruleId) === 'no-imperative-constructs' && String(e.message).includes('AsyncKeyword'),
+    );
+    expect(String(asyncErr?.fixGuidance)).toContain('Replace `async`/`await`');
+
+    const categoryOrder: Record<string, number> = {
+      tsc: 0,
+      structure: 1,
+      'export-satisfies': 2,
+      'declarative-purity': 3,
+      branching: 4,
+      'point-free': 5,
+      'type-safety': 6,
+      monad: 7,
+      optic: 8,
+      'test-hygiene': 9,
+    };
+    const weights = report.errors.map((e) => categoryOrder[e.category] ?? 99);
+    expect(weights).toEqual([...weights].sort((a, b) => a - b));
+  });
+
+  it('enforces ts-pattern .exhaustive() on closed unions and forbids .run(), while allowing .otherwise() on open types', () => {
+    const dir = fs.mkdtempSync(path.resolve('test/.tmp-pattern-'));
+    const closedFile = path.join(dir, 'closed.ts');
+    const openFile = path.join(dir, 'open.ts');
+    const runFile = path.join(dir, 'run.ts');
+    fs.writeFileSync(
+      closedFile,
+      `
+      import { match } from 'ts-pattern';
+      export type State = { readonly _tag: 'A' } | { readonly _tag: 'B' };
+      export type Describe = (s: State) => string;
+      export const describe = ((s: State) =>
+        match(s).with({ _tag: 'A' }, () => 'a').otherwise(() => 'other')
+      ) satisfies Describe;
+      `,
+      'utf8',
+    );
+    fs.writeFileSync(
+      openFile,
+      `
+      import { match } from 'ts-pattern';
+      export type DescribeStr = (s: string) => number;
+      export const describeStr = ((s: string) =>
+        match(s).with('a', () => 1).otherwise(() => 0)
+      ) satisfies DescribeStr;
+      `,
+      'utf8',
+    );
+    fs.writeFileSync(
+      runFile,
+      `
+      import { match } from 'ts-pattern';
+      export type DescribeRun = (s: string) => number;
+      export const describeRun = ((s: string) =>
+        match(s).with('a', () => 1).run()
+      ) satisfies DescribeRun;
+      `,
+      'utf8',
+    );
+    try {
+      const res = analyzeFiles({
+        filePaths: [closedFile, openFile, runFile],
+        options: defaultOpts,
+      });
+      if (E.isLeft(res)) {
+        throw new Error(res.left);
+      }
+      const [closedReport, openReport, runReport] = res.right.files;
+      expect(closedReport?.passed).toBe(false);
+      expect(
+        closedReport?.errors.some((e) => String(e.ruleId) === 'ts-pattern-exhaustive'),
+      ).toBe(true);
+      expect(openReport?.passed).toBe(true);
+      expect(openReport?.errors).toEqual([]);
+      expect(runReport?.passed).toBe(false);
+      expect(
+        runReport?.errors.some((e) => String(e.ruleId) === 'ts-pattern-exhaustive'),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

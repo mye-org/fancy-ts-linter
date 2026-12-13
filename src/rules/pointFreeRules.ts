@@ -1,5 +1,5 @@
 import * as B from 'fp-ts/lib/boolean.js';
-import { flow } from 'fp-ts/lib/function.js';
+import { constant, flow } from 'fp-ts/lib/function.js';
 import * as O from 'fp-ts/lib/Option.js';
 
 import { fromNullable as liftNullable } from 'fp-ts/lib/Option.js';
@@ -7,6 +7,7 @@ import * as RA from 'fp-ts/lib/ReadonlyArray.js';
 import { Lens } from 'monocle-ts';
 import * as ts from 'typescript';
 import { iso } from 'newtype-ts';
+import { collectAstNodes } from '../compiler/collectAstNodes.js';
 import type { DiagnosticError, RuleContext, DiagnosticMessage, FixGuidance, RuleId } from '../model/report.js';
 
 const isoRuleId = iso<RuleId>();
@@ -22,17 +23,6 @@ const paramLengthLens = Lens.fromPath<ts.ArrowFunction | ts.FunctionExpression>(
 
 const propNameTextLens = Lens.fromPath<ts.PropertyAccessExpression>()(['name', 'text']);
 
-const expandNode =
-  ({ sf, tail }: { readonly sf: ts.SourceFile; readonly tail: ReadonlyArray<ts.Node> }) =>
-  (head: ts.Node) =>
-    [head, [...head.getChildren(sf), ...tail]] as const;
-
-const stepNodeQueue = (sf: ts.SourceFile) => (queue: ReadonlyArray<ts.Node>) =>
-  O.map(expandNode({ sf, tail: queue.slice(1) }))(RA.head(queue));
-
-const collectAllNodes = (sf: ts.SourceFile) => (root: ts.Node): ReadonlyArray<ts.Node> =>
-  RA.unfold([root], stepNodeQueue(sf));
-
 type PfErrorInput = {
   readonly ruleId: string;
   readonly node: ts.Node;
@@ -42,7 +32,8 @@ type PfErrorInput = {
 
 const makePfError =
   (ctx: RuleContext) =>
-  ({ ruleId, node, message, fixGuidance }: PfErrorInput): DiagnosticError => ({    ruleId: isoRuleId.wrap(ruleId),
+  ({ ruleId, node, message, fixGuidance }: PfErrorInput): DiagnosticError => ({
+    ruleId: isoRuleId.wrap(ruleId),
     category: 'point-free',
     location: ctx.inspector.getLocation(ctx.sourceFile)(node),
     message: isoDiagMsg.wrap(message),
@@ -102,8 +93,52 @@ const isTrivialProjectionBody = (arrow: ts.ArrowFunction) => (param: ts.Paramete
   !ts.isBlock(arrow.body) &&
   isPropertyChainOn(getParamNameText(param.name))(unwrapParens(arrow.body));
 
+const isSimpleBindingElement = (el: ts.ArrayBindingElement | ts.BindingElement): el is ts.BindingElement =>
+  ts.isBindingElement(el) &&
+  el.dotDotDotToken === undefined &&
+  el.initializer === undefined &&
+  ts.isIdentifier(el.name);
+
+const getBindingElementIdentText = (el: ts.BindingElement) =>
+  O.map(getParamNameText)(O.fromPredicate(ts.isIdentifier)(el.name));
+
+const getSingleBindingNameFromPattern = (
+  pattern: ts.ObjectBindingPattern | ts.ArrayBindingPattern,
+): O.Option<string> =>
+  B.match(
+    constant(O.none),
+    () =>
+      O.chain(getBindingElementIdentText)(
+        O.chain(O.fromPredicate(isSimpleBindingElement))(RA.head(pattern.elements)),
+      ),
+  )(pattern.elements.length === 1);
+
+const isBindingPattern = (
+  name: ts.BindingName,
+): name is ts.ObjectBindingPattern | ts.ArrayBindingPattern =>
+  ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name);
+
+const getSingleDestructuredParamName = (param: ts.ParameterDeclaration): O.Option<string> =>
+  O.chain(getSingleBindingNameFromPattern)(O.fromPredicate(isBindingPattern)(param.name));
+
+const isDestructuredBodyMatch = (body: ts.Expression) => (bindingName: string) =>
+  isNamedIdentifier(bindingName)(body) || isPropertyChainOn(bindingName)(body);
+
+const isDestructuringProjectionBody =
+  (arrow: ts.ArrowFunction) => (param: ts.ParameterDeclaration) =>
+    !ts.isBlock(arrow.body) &&
+    O.exists(isDestructuredBodyMatch(unwrapParens(arrow.body)))(
+      getSingleDestructuredParamName(param),
+    );
+
+const isDestructuringProjection = (arrow: ts.ArrowFunction) =>
+  isSingleExprArrow(arrow) &&
+  O.exists(isDestructuringProjectionBody(arrow))(RA.head(arrow.parameters));
+
 const isTrivialProjection = (arrow: ts.ArrowFunction) =>
-  isSingleExprArrow(arrow) && O.exists(isTrivialProjectionBody(arrow))(getIdentifierParamName(arrow));
+  (isSingleExprArrow(arrow) &&
+    O.exists(isTrivialProjectionBody(arrow))(getIdentifierParamName(arrow))) ||
+  isDestructuringProjection(arrow);
 
 const isComparisonOrLogicOp = (kind: ts.SyntaxKind) =>
   [
@@ -199,10 +234,16 @@ const isLazyBranchMethodName = (name: string) =>
     'getOrElseW',
     'orElse',
     'orElseW',
+    'alt',
+    'altW',
     'fold',
     'foldW',
     'delay',
     'fromIO',
+    'fromTask',
+    'fromNullable',
+    'tryCatch',
+    'tryCatchK',
   ].includes(name);
 
 const isLazyBranchCallee = (callee: ts.Expression) =>
@@ -221,24 +262,6 @@ const isAllowedInlineArrow = (n: ts.ArrowFunction | ts.FunctionExpression) =>
   ts.isArrowFunction(n) &&
   (isTrivialProjection(n) || isTrivialPredicate(n) || isLazyBranchThunk(n));
 
-const isForbiddenInlineLambda = (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression =>
-  (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) &&
-  !isTopLevelCurriedArrow(n) &&
-  !isAllowedInlineArrow(n);
-
-const makeInlineLambdaError = (ctx: RuleContext) => (n: ts.ArrowFunction | ts.FunctionExpression) =>
-  makePfError(ctx)({
-    ruleId: 'no-inline-lambda',
-    node: n,
-    message:
-      'Inline anonymous lambda is forbidden; extract to a named private unary function or use an Optic.',
-    fixGuidance:
-      'Extract this lambda into a named top-level `const fn = ...` or replace property access with a `monocle-ts` Optic.',
-  });
-
-const checkInlineLambdas = (ctx: RuleContext) =>
-  flow(RA.filter(isForbiddenInlineLambda), RA.map(makeInlineLambdaError(ctx)));
-
 const isNonUnaryArrow = (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression =>
   (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) &&
   paramLengthLens.get(n) !== 1 &&
@@ -247,7 +270,7 @@ const isNonUnaryArrow = (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpress
 const arrowArityFixGuidance = (paramCount: number) =>
   B.match(
     () =>
-      'Bundle parameters into a single named Domain/Input Record (`(input: FnInput) => ...`), or use at most a 2–3 level curry (`(config) => (input) => ...`) only when outer args are partially applied.',
+      'Bundle parameters into a single named Domain/Input Record (`(input: FnInput) => ...`), or use at most a 2-level curry (`(ctx) => (input: FnInput) => ...`) only when the outer arg is partially applied.',
     () =>
       'Replace 0-arg thunk with `constant(...)` (or use `() => expr` inside lazy branching combinators) or accept a single domain input parameter.',
   )(paramCount === 0);
@@ -296,7 +319,7 @@ const makeCurryDepthError = (ctx: RuleContext) => (n: ts.ArrowFunction) => {
     node: n,
     message: `Curried chain of depth ${depth} exceeds the maximum allowed depth of 3.`,
     fixGuidance:
-      'Collapse parameters into a single named input record (`(input: FnInput) => ...`), or keep at most 2–3 curried levels (`(ctx) => (input: FnInput) => ...`) when outer arguments are reused via partial application.',
+      'Collapse parameters into a single named input record (`(input: FnInput) => ...`), or use at most a 2-level curry (`(ctx) => (input: FnInput) => ...`) when the outer argument is reused via partial application.',
   });
 };
 
@@ -329,7 +352,7 @@ const makeCallArityError = (ctx: RuleContext) => (n: ts.CallExpression) =>
     node: n,
     message: `Multi-argument call (${callArgCount(n)} args) violates unary-arity rule.`,
     fixGuidance:
-      'Refactor the target function to take a single named Input/Domain Record (`f({ ... })`), or at most a 2-level curry (`f(config)(input)`) if partially applied.',
+      'Refactor the target function to take a single named Input/Domain Record (`f({ ... })`), or at most a 2-level curry (`f(ctx)(input)`) if partially applied.',
   });
 
 const checkCallArity = (ctx: RuleContext) =>
@@ -346,7 +369,7 @@ const referencesIdentifier = ({
   readonly sf: ts.SourceFile;
   readonly name: string;
   readonly node: ts.Node;
-}) => RA.some(isIdentifierNamed(name))(collectAllNodes(sf)(node));
+}) => RA.some(isIdentifierNamed(name))(collectAstNodes({ sf, root: node }));
 
 const resolveAliasedSymbol = (checker: ts.TypeChecker) => (sym: ts.Symbol) =>
   B.match(
@@ -400,19 +423,54 @@ const isEtaReducibleArrow = (ctx: RuleContext) => (arrow: ts.ArrowFunction) =>
 const isEtaReducibleArrowNode = (ctx: RuleContext) => (n: ts.Node): n is ts.ArrowFunction =>
   ts.isArrowFunction(n) && isEtaReducibleArrow(ctx)(n);
 
-const makeEtaError = (ctx: RuleContext) => (n: ts.ArrowFunction) =>
+const isForbiddenInlineLambda =
+  (ctx: RuleContext) =>
+  (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression =>
+    (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) &&
+    !isTopLevelCurriedArrow(n) &&
+    !isAllowedInlineArrow(n) &&
+    !(ts.isArrowFunction(n) && isEtaReducibleArrow(ctx)(n));
+
+const makeInlineLambdaError = (ctx: RuleContext) => (n: ts.ArrowFunction | ts.FunctionExpression) =>
   makePfError(ctx)({
+    ruleId: 'no-inline-lambda',
+    node: n,
+    message:
+      'Inline anonymous lambda is forbidden; extract to a named private unary function or use an Optic.',
+    fixGuidance:
+      'Extract this lambda into a named top-level `const fn = ...` or replace property access with a `monocle-ts` Optic.',
+  });
+
+const checkInlineLambdas = (ctx: RuleContext) =>
+  flow(RA.filter(isForbiddenInlineLambda(ctx)), RA.map(makeInlineLambdaError(ctx)));
+
+const getCallCalleeText = (sf: ts.SourceFile) => (call: ts.CallExpression) =>
+  call.expression.getText(sf);
+
+const getEtaCalleeText = (sf: ts.SourceFile) => (arrow: ts.ArrowFunction) =>
+  O.getOrElse(constant('f'))(
+    O.map(getCallCalleeText(sf))(
+      O.chain(O.fromPredicate(ts.isCallExpression))(
+        O.map(unwrapParens)(O.fromPredicate(isExprBody)(arrow.body)),
+      ),
+    ),
+  );
+
+const makeEtaError = (ctx: RuleContext) => (n: ts.ArrowFunction) => {
+  const calleeText = getEtaCalleeText(ctx.sourceFile)(n);
+  return makePfError(ctx)({
     ruleId: 'no-eta-reducible',
     node: n,
     message: 'Eta-reducible wrapper `x => f(x)` violates point-free style.',
-    fixGuidance: 'Use the function `f` directly without the lambda wrapper.',
+    fixGuidance: `Replace with \`${calleeText}\` directly without the lambda wrapper.`,
   });
+};
 
 const checkEtaReducible = (ctx: RuleContext) =>
   flow(RA.filter(isEtaReducibleArrowNode(ctx)), RA.map(makeEtaError(ctx)));
 
 export const checkPointFreeRules = ((ctx: RuleContext): ReadonlyArray<DiagnosticError> => {
-  const nodes = collectAllNodes(ctx.sourceFile)(ctx.sourceFile);
+  const nodes = ctx.nodes;
   return [
     ...checkInlineLambdas(ctx)(nodes),
     ...checkArrowArity(ctx)(nodes),

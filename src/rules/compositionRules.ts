@@ -16,19 +16,6 @@ const isFlowCallLens = Lens.fromPath<RuleContext>()(['inspector', 'isFlowCall'])
 
 const argsLengthLens = Lens.fromPath<ts.CallExpression>()(['arguments', 'length']);
 
-const expandHeadNode =
-  ({ sf, queue }: { readonly sf: ts.SourceFile; readonly queue: ReadonlyArray<ts.Node> }) =>
-  (head: ts.Node): readonly [ts.Node, ReadonlyArray<ts.Node>] => [
-    head,
-    [...head.getChildren(sf), ...RA.dropLeft(1)(queue)],
-  ];
-
-const stepNodeQueue = (sf: ts.SourceFile) => (queue: ReadonlyArray<ts.Node>) =>
-  O.map(expandHeadNode({ sf, queue }))(RA.head(queue));
-
-const collectAllNodes = (sf: ts.SourceFile) =>
-  RA.unfold(RA.of<ts.Node>(sf), stepNodeQueue(sf));
-
 type CompErrorInput = {
   readonly ruleId: string;
   readonly node: ts.Node;
@@ -101,7 +88,7 @@ const checkNoTrivialFlow = (ctx: RuleContext) =>
   flow(RA.filter(isTrivialFlowNode(ctx)), RA.map(toNoTrivialFlowError(ctx)));
 
 export const checkCompositionRules = ((ctx: RuleContext): ReadonlyArray<DiagnosticError> => {
-  const nodes = collectAllNodes(ctx.sourceFile);
+  const nodes = ctx.nodes;
   return [
     ...checkNoPipe(ctx)(nodes),
     ...checkNoNestedFlow(ctx)(nodes),

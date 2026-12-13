@@ -1,9 +1,12 @@
+import * as B from 'fp-ts/lib/boolean.js';
 import { flow } from 'fp-ts/lib/function.js';
 import * as O from 'fp-ts/lib/Option.js';
+import { fromNullable as liftNullable } from 'fp-ts/lib/Option.js';
 import * as RA from 'fp-ts/lib/ReadonlyArray.js';
 import * as S from 'fp-ts/lib/string.js';
 import * as ts from 'typescript';
 import { iso } from 'newtype-ts';
+import { match } from 'ts-pattern';
 import type { DiagnosticError, RuleContext, DiagnosticMessage, FixGuidance, RuleId } from '../model/report.js';
 
 const isoRuleId = iso<RuleId>();
@@ -11,19 +14,6 @@ const isoDiagMsg = iso<DiagnosticMessage>();
 const isoFixGuidance = iso<FixGuidance>();
 
 export type RuleRunner = (ctx: RuleContext) => ReadonlyArray<DiagnosticError>;
-
-const expandHeadNode =
-  ({ sf, queue }: { readonly sf: ts.SourceFile; readonly queue: ReadonlyArray<ts.Node> }) =>
-  (head: ts.Node): readonly [ts.Node, ReadonlyArray<ts.Node>] => [
-    head,
-    [...head.getChildren(sf), ...RA.dropLeft(1)(queue)],
-  ];
-
-const stepNodeQueue = (sf: ts.SourceFile) => (queue: ReadonlyArray<ts.Node>) =>
-  O.map(expandHeadNode({ sf, queue }))(RA.head(queue));
-
-const collectAllNodes = (sf: ts.SourceFile) =>
-  RA.unfold(RA.of<ts.Node>(sf), stepNodeQueue(sf));
 
 type PurityErrorInput = {
   readonly ruleId: string;
@@ -34,7 +24,8 @@ type PurityErrorInput = {
 
 const makePurityError =
   (ctx: RuleContext) =>
-  ({ ruleId, node, message, fixGuidance }: PurityErrorInput): DiagnosticError => ({    ruleId: isoRuleId.wrap(ruleId),
+  ({ ruleId, node, message, fixGuidance }: PurityErrorInput): DiagnosticError => ({
+    ruleId: isoRuleId.wrap(ruleId),
     category: 'declarative-purity',
     location: ctx.inspector.getLocation(ctx.sourceFile)(node),
     message: isoDiagMsg.wrap(message),
@@ -64,14 +55,14 @@ const isDisallowedBlockBodyFn = (n: ts.Node) =>
   !isPureConstBindingBlock(n.body);
 
 const toNoBlockBodyError = (ctx: RuleContext) => (n: ts.Node) =>
-    makePurityError(ctx)({
-      ruleId: 'no-block-body',
-      node: n,
-      message:
-        'Imperative function block body `{ ... }` is forbidden; only expression bodies or pure `const`-binding blocks ending in a single `return <expr>;` are allowed.',
-      fixGuidance:
-        'Convert the block body to a single expression, a pure `const ...; return <expr>;` block, or decompose steps into a `flow(...)`.',
-    });
+  makePurityError(ctx)({
+    ruleId: 'no-block-body',
+    node: n,
+    message:
+      'Imperative function block body `{ ... }` is forbidden; only expression bodies or pure `const`-binding blocks ending in a single `return <expr>;` are allowed.',
+    fixGuidance:
+      'Convert the block body to a single expression, a pure `const ...; return <expr>;` block, or decompose steps into a `flow(...)`.',
+  });
 
 const checkNoBlockBody = (ctx: RuleContext) =>
   flow(RA.filter(isDisallowedBlockBodyFn), RA.map(toNoBlockBodyError(ctx)));
@@ -109,31 +100,82 @@ const isImperativeNode = (n: ts.Node) =>
   isMutatingUnary(n) ||
   (ts.isVariableDeclarationList(n) && !hasConstFlag(n.flags));
 
+const imperativeFixGuidance = (kind: ts.SyntaxKind) =>
+  match(kind)
+    .with(
+      ts.SyntaxKind.IfStatement,
+      () =>
+        'Replace `if` with `B.match`, `O.fromPredicate` / `E.fromPredicate`, or `ts-pattern` `match(...)`.',
+    )
+    .with(
+      ts.SyntaxKind.SwitchStatement,
+      () => 'Replace `switch` with `ts-pattern` `match(...).with(...).exhaustive()`.',
+    )
+    .with(
+      ts.SyntaxKind.ForStatement,
+      ts.SyntaxKind.ForInStatement,
+      ts.SyntaxKind.ForOfStatement,
+      ts.SyntaxKind.WhileStatement,
+      ts.SyntaxKind.DoStatement,
+      () =>
+        'Replace loop with `fp-ts/ReadonlyArray` combinators (`RA.map`, `RA.filterMap`, `RA.reduce`, `RA.unfold`).',
+    )
+    .with(
+      ts.SyntaxKind.TryStatement,
+      ts.SyntaxKind.ThrowStatement,
+      () => 'Replace `try`/`throw` with `E.tryCatch` / `TE.tryCatch` and return `Either`/`TaskEither`.',
+    )
+    .with(
+      ts.SyntaxKind.AwaitExpression,
+      ts.SyntaxKind.AsyncKeyword,
+      () =>
+        'Replace `async`/`await` with `Task`/`TaskEither` composed via `TE.chain` / `TE.map` in `flow(...)`.',
+    )
+    .otherwise(
+      () => 'Replace mutable variable or assignment with immutable `const` bindings or `RA.reduce`.',
+    );
+
 const toNoImperativeError = (ctx: RuleContext) => (n: ts.Node) =>
   makePurityError(ctx)({
     ruleId: 'no-imperative-constructs',
     node: n,
     message: `Imperative construct (${ts.SyntaxKind[n.kind]}) is forbidden in declarative functional style.`,
-    fixGuidance:
-      'Replace `if`/`switch` with `ts-pattern`/`B.match`, `for` with `RA.*` combinators, `try/throw` with `Either`/`TaskEither`, and `async/await` with `Task`/`TaskEither`.',
+    fixGuidance: imperativeFixGuidance(n.kind),
   });
 
 const checkNoImperativeConstructs = (ctx: RuleContext) =>
   flow(RA.filter(isImperativeNode), RA.map(toNoImperativeError(ctx)));
 
-const isMutatingMethodCall = (n: ts.Node) =>
+const resolveAliasedSymbol = (checker: ts.TypeChecker) => (sym: ts.Symbol) =>
+  B.match(
+    () => sym,
+    () => checker.getAliasedSymbol(sym),
+  )((sym.flags & ts.SymbolFlags.Alias) !== 0);
+
+const hasModuleSymbolFlag = (sym: ts.Symbol) =>
+  (sym.flags & (ts.SymbolFlags.ValueModule | ts.SymbolFlags.NamespaceModule)) !== 0;
+
+const isNamespaceReceiver = (checker: ts.TypeChecker) => (expr: ts.Expression) =>
+  O.exists(flow(resolveAliasedSymbol(checker), hasModuleSymbolFlag))(
+    liftNullable(checker.getSymbolAtLocation(expr)),
+  );
+
+const MUTATING_ARRAY_METHODS = [
+  'push',
+  'pop',
+  'shift',
+  'unshift',
+  'splice',
+  'sort',
+  'reverse',
+  'forEach',
+] as const;
+
+const isMutatingMethodCall = (checker: ts.TypeChecker) => (n: ts.Node) =>
   ts.isCallExpression(n) &&
   ts.isPropertyAccessExpression(n.expression) &&
-  (RA.elem(S.Eq)(n.expression.name.text)([
-    'push',
-    'pop',
-    'shift',
-    'unshift',
-    'splice',
-    'sort',
-    'reverse',
-    'forEach',
-  ]) ||
+  !isNamespaceReceiver(checker)(n.expression.expression) &&
+  (RA.elem(S.Eq)(n.expression.name.text)(MUTATING_ARRAY_METHODS) ||
     (ts.isIdentifier(n.expression.expression) &&
       n.expression.expression.text === 'Object' &&
       n.expression.name.text === 'assign'));
@@ -148,10 +190,10 @@ const toNoMutatingMethodError = (ctx: RuleContext) => (n: ts.Node) =>
   });
 
 const checkNoMutatingMethods = (ctx: RuleContext) =>
-  flow(RA.filter(isMutatingMethodCall), RA.map(toNoMutatingMethodError(ctx)));
+  flow(RA.filter(isMutatingMethodCall(ctx.checker)), RA.map(toNoMutatingMethodError(ctx)));
 
 export const checkDeclarativePurityRules = ((ctx: RuleContext): ReadonlyArray<DiagnosticError> => {
-  const nodes = collectAllNodes(ctx.sourceFile);
+  const nodes = ctx.nodes;
   return [
     ...checkNoBlockBody(ctx)(nodes),
     ...checkNoImperativeConstructs(ctx)(nodes),

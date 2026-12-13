@@ -207,6 +207,7 @@ export type TypeInspector = {
 
 export type RuleContext = {
   readonly sourceFile: ts.SourceFile;
+  readonly nodes: ReadonlyArray<ts.Node>;
   readonly checker: ts.TypeChecker;
   readonly inspector: TypeInspector;
   readonly ir: ModuleIR;

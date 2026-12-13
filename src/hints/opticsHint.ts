@@ -5,6 +5,7 @@ import * as RA from 'fp-ts/lib/ReadonlyArray.js';
 import * as S from 'fp-ts/lib/string.js';
 import * as ts from 'typescript';
 import { iso } from 'newtype-ts';
+import { collectAstNodes } from '../compiler/collectAstNodes.js';
 import type { AgentHint, BindingInfo, RuleContext, HintEvidence, HintId, HintSuggestion, SymbolName } from '../model/report.js';
 
 const isoHintId = iso<HintId>();
@@ -20,20 +21,8 @@ type AccessorOccurrence = {
   readonly node: ts.Node;
 };
 
-const prependChildren =
-  (input: { readonly sf: ts.SourceFile; readonly rest: ReadonlyArray<ts.Node> }) =>
-  (head: ts.Node): readonly [ts.Node, ReadonlyArray<ts.Node>] => [
-    head,
-    [...head.getChildren(input.sf), ...input.rest],
-  ];
-
-const stepNode = (sf: ts.SourceFile) => (stack: ReadonlyArray<ts.Node>) =>
-  O.map(prependChildren({ sf, rest: stack.slice(1) }))(RA.head(stack));
-
-const collectAllNodes = (sf: ts.SourceFile) => (root: ts.Node) => {
-  const initial: ReadonlyArray<ts.Node> = [root];
-  return RA.unfold(initial, stepNode(sf));
-};
+const collectAllNodes = (sf: ts.SourceFile) => (root: ts.Node) =>
+  collectAstNodes({ sf, root });
 
 const getPropNameText = (n: ts.PropertyAccessExpression) => n.name.text;
 

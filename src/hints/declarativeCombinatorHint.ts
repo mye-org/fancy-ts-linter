@@ -5,6 +5,7 @@ import * as RA from 'fp-ts/lib/ReadonlyArray.js';
 import { Lens } from 'monocle-ts';
 import * as ts from 'typescript';
 import { iso } from 'newtype-ts';
+import { collectAstNodes } from '../compiler/collectAstNodes.js';
 import type { AgentHint, BindingInfo, RuleContext, HintEvidence, HintId, HintSuggestion, SymbolName } from '../model/report.js';
 
 const isoHintId = iso<HintId>();
@@ -19,36 +20,11 @@ type ExprContext = {
   readonly b: BindingInfo;
 };
 
-type QueueContext = {
-  readonly sf: ts.SourceFile;
-  readonly queue: ReadonlyArray<ts.Node>;
-};
-
-type HeadContext = {
-  readonly sf: ts.SourceFile;
-  readonly head: ts.Node;
-};
-
 const bindingLineLens = Lens.fromPath<BindingInfo>()(['location', 'line']);
 const bindingColLens = Lens.fromPath<BindingInfo>()(['location', 'column']);
 
-const withChildren =
-  ({ sf, head }: HeadContext) =>
-  (tail: ReadonlyArray<ts.Node>) =>
-    [head, [...head.getChildren(sf), ...tail]] as const;
-
-const expandHead =
-  ({ sf, queue }: QueueContext) =>
-  (head: ts.Node) =>
-    O.map(withChildren({ sf, head }))(RA.tail(queue));
-
-const unfoldNodeQueue =
-  (sf: ts.SourceFile) =>
-  (queue: ReadonlyArray<ts.Node>) =>
-    O.chain(expandHead({ sf, queue }))(RA.head(queue));
-
 const collectAllNodes = (sf: ts.SourceFile) => (root: ts.Node) =>
-  RA.unfold([root], unfoldNodeQueue(sf));
+  collectAstNodes({ sf, root });
 
 const isIdentifierNamed = (name: string) => (n: ts.Node) =>
   ts.isIdentifier(n) && n.text === name;
