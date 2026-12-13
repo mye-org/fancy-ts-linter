@@ -113,7 +113,7 @@ export const priceOrder = flow(
 | `no-ternary` | `branching` | Forbids `? :` ternary expressions |
 | `no-nullish-operators` | `branching` | Forbids `?.` and `??` |
 | `ts-pattern-exhaustive` | `branching` | Requires `ts-pattern` `match(...)` chains to end in `.exhaustive()` |
-| `no-nullable-types` | `monad` | Forbids `null`/`undefined` in signatures and domain fields (`O.fromNullable` boundary lifts allowed) |
+| `no-nullable-types` | `monad` | Forbids `null`/`undefined` in signatures and type declarations (suggests Discriminated Unions over `null`; `Promise<T \| null>` boundary ports and `O.fromNullable` lifts allowed) |
 | `no-raw-promise` | `monad` | Forbids raw `Promise<T>` in signatures (`Task`/`TaskEither` and `TE.tryCatch` lifts allowed) |
 | `no-nested-spread` | `optic` | Forbids nested object spreads (`{ ...a, b: { ...a.b, c } }`); use `monocle-ts` Optics |
 

@@ -5,6 +5,7 @@ import * as RA from 'fp-ts/lib/ReadonlyArray.js';
 import { Lens } from 'monocle-ts';
 import * as ts from 'typescript';
 import { iso } from 'newtype-ts';
+import { collectAstNodes } from '../compiler/collectAstNodes.js';
 import type { BindingInfo, DiagnosticError, RuleContext, TypeDeclInfo, DiagnosticMessage, FixGuidance, RuleId } from '../model/report.js';
 
 const isoRuleId = iso<RuleId>();
@@ -169,29 +170,79 @@ const isNullableOrOptionalField = (f: TypeDeclInfo['fields'][number]) =>
 
 const getFieldName = (f: TypeDeclInfo['fields'][number]) => f.name;
 
+const isNullLiteralTypeNode = (n: ts.Node) =>
+  ts.isLiteralTypeNode(n) && n.literal.kind === ts.SyntaxKind.NullKeyword;
+
+const isPromiseTypeRef = (n: ts.Node) =>
+  ts.isTypeReferenceNode(n) &&
+  ts.isIdentifier(n.typeName) &&
+  (n.typeName.text === 'Promise' || n.typeName.text === 'PromiseLike');
+
+const isInsidePromiseType = flow(ancestorsOf, RA.some(isPromiseTypeRef));
+
+const isDisallowedNullTypeNode = (n: ts.Node) =>
+  isNullLiteralTypeNode(n) && !isInsidePromiseType(n);
+
+const hasDisallowedNullInDecl = (ctx: RuleContext) => (td: TypeDeclInfo) =>
+  RA.some(isDisallowedNullTypeNode)(collectAstNodes({ sf: ctx.sourceFile, root: td.node }));
+
 type NullableTypeDeclErrorInput = {
   readonly td: TypeDeclInfo;
   readonly nullableFields: ReadonlyArray<TypeDeclInfo['fields'][number]>;
+  readonly hasNull: boolean;
 };
+
+const formatNullableTypeDeclMessage = ({
+  td,
+  nullableFields,
+  hasNull,
+}: NullableTypeDeclErrorInput) =>
+  B.match(
+    () =>
+      `Type \`${td.name}\` has nullable/optional field(s): ${RA.map(getFieldName)(nullableFields).join(', ')}.`,
+    () =>
+      B.match(
+        () => `Type \`${td.name}\` must not use \`null\` in its type declaration.`,
+        () =>
+          `Type \`${td.name}\` must not use \`null\` (found in field(s): ${RA.map(getFieldName)(nullableFields).join(', ')}).`,
+      )(RA.isNonEmpty(nullableFields)),
+  )(hasNull);
+
+const formatNullableTypeDeclGuidance = ({
+  td,
+  nullableFields,
+  hasNull,
+}: NullableTypeDeclErrorInput) =>
+  B.match(
+    () =>
+      `Use a discriminated union instead of nullable/optional fields in \`${td.name}\`: consider whether a missing domain concept explains why ${RA.map(getFieldName)(nullableFields).join(', ')} can be absent, and model those domain states as named variants (or use \`O.Option<T>\` only when absence carries no distinct domain meaning).`,
+    () =>
+      B.match(
+        () =>
+          `Use a discriminated union instead of \`null\` in \`${td.name}\`: consider whether there is a missing domain concept behind the \`null\` case, and model the distinct domain states as explicitly named variants.`,
+        () =>
+          `Use a discriminated union instead of \`null\` in \`${td.name}\`: consider what domain concept or distinct domain state the absence of ${RA.map(getFieldName)(nullableFields).join(', ')} represents, and name each variant after that domain concept so each state carries only its valid fields.`,
+      )(RA.isNonEmpty(nullableFields)),
+  )(hasNull);
 
 const makeNullableTypeDeclError =
   (ctx: RuleContext) =>
-  ({ td, nullableFields }: NullableTypeDeclErrorInput) =>
+  (input: NullableTypeDeclErrorInput) =>
     makeSafetyError(ctx)({
       ruleId: 'no-nullable-types',
       category: 'monad',
-      node: td.node,
-      message: `Type \`${td.name}\` has nullable/optional field(s): ${RA.map(getFieldName)(nullableFields).join(', ')}.`,
-      fixGuidance:
-        'Model optional fields with `O.Option<T>` or split states into a Discriminated Union ADT.',
+      node: input.td.node,
+      message: formatNullableTypeDeclMessage(input),
+      fixGuidance: formatNullableTypeDeclGuidance(input),
     });
 
 const checkNullableTypeDecl = (ctx: RuleContext) => (td: TypeDeclInfo) => {
   const nullableFields = RA.filter(isNullableOrOptionalField)(td.fields);
+  const hasNull = hasDisallowedNullInDecl(ctx)(td);
   return B.match(
     (): ReadonlyArray<DiagnosticError> => [],
-    () => [makeNullableTypeDeclError(ctx)({ td, nullableFields })],
-  )(RA.isNonEmpty(nullableFields));
+    () => [makeNullableTypeDeclError(ctx)({ td, nullableFields, hasNull })],
+  )(hasNull || RA.isNonEmpty(nullableFields));
 };
 
 const checkNullableTypeDecls = (ctx: RuleContext) =>

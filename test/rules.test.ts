@@ -299,3 +299,79 @@ describe('AI-agent lint-loop improvements', () => {
     }
   });
 });
+
+describe('no-nullable-types in type declarations', () => {
+  it('flags null field on a type declaration and suggests a discriminated union', () => {
+    const report = analyzeSnippet(`
+      export type X = { readonly a: string };
+      export type Z = { readonly b: number };
+      export type Data = {
+        readonly x: X;
+        readonly y: {
+          readonly numerator: number;
+          readonly dominator: number;
+        } | null;
+        readonly z: Z;
+      };
+      export type ReadX = (d: Data) => X;
+      export const readX = ((d: Data) => d.x) satisfies ReadX;
+    `);
+    expect(report.passed).toBe(false);
+    const err = report.errors.find((e) => String(e.ruleId) === 'no-nullable-types');
+    expect(err).toBeDefined();
+    expect(String(err?.message)).toContain('null');
+    expect(String(err?.message)).toContain('y');
+    expect(String(err?.fixGuidance).toLowerCase()).toContain('discriminated union');
+    expect(String(err?.fixGuidance).toLowerCase()).toContain('domain concept');
+    expect(String(err?.fixGuidance)).not.toContain('Present');
+  });
+
+  it('flags top-level nullable aliases, nested null fields, union-member null fields, arrays, and interfaces', () => {
+    const report = analyzeSnippet(`
+      export type MaybeRatio = { readonly numerator: number; readonly dominator: number } | null;
+      export type NestedNull = { readonly inner: { readonly value: number | null } };
+      export type UnionWithNull =
+        | { readonly _tag: 'A'; readonly y: number | null }
+        | { readonly _tag: 'B'; readonly z: number };
+      export type NullableList = ReadonlyArray<number | null>;
+      export interface NullableIface {
+        readonly y: { readonly numerator: number } | null;
+      }
+      export type Id = (n: number) => number;
+      export const id = ((n: number) => n) satisfies Id;
+    `);
+    expect(report.passed).toBe(false);
+    const nullableErrors = report.errors.filter((e) => String(e.ruleId) === 'no-nullable-types');
+    expect(nullableErrors.length).toBe(5);
+    for (const err of nullableErrors) {
+      expect(String(err.message)).toContain('null');
+      expect(String(err.fixGuidance).toLowerCase()).toContain('discriminated union');
+      expect(String(err.fixGuidance).toLowerCase()).toContain('domain concept');
+      expect(String(err.fixGuidance)).not.toContain('Present');
+    }
+  });
+
+  it('passes when refactored to a discriminated union without null', () => {
+    const report = analyzeSnippet(`
+      export type X = { readonly a: string };
+      export type Z = { readonly b: number };
+      export type Data =
+        | {
+            readonly _tag: 'WithRatio';
+            readonly x: X;
+            readonly y: { readonly numerator: number; readonly dominator: number };
+            readonly z: Z;
+          }
+        | {
+            readonly _tag: 'WithoutRatio';
+            readonly x: X;
+            readonly z: Z;
+          };
+      export type ReadX = (d: Data) => X;
+      export const readX = ((d: Data) => d.x) satisfies ReadX;
+    `);
+    expect(report.errors).toEqual([]);
+    expect(report.passed).toBe(true);
+  });
+});
+
