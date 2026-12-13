@@ -270,9 +270,9 @@ const isNonUnaryArrow = (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpress
 const arrowArityFixGuidance = (paramCount: number) =>
   B.match(
     () =>
-      'Bundle parameters into a single named Domain/Input Record (`(input: FnInput) => ...`), or use at most a 2-level curry (`(ctx) => (input: FnInput) => ...`) only when the outer arg is partially applied.',
+      'Multiple parameters often indicate a missing domain concept or value object: group cohesive inputs into a named domain record (`(input: <DomainConcept>) => ...`), or separate stable context from domain input with a 2-level curry (`(ctx) => (input) => ...`) when partially applied.',
     () =>
-      'Replace 0-arg thunk with `constant(...)` (or use `() => expr` inside lazy branching combinators) or accept a single domain input parameter.',
+      'A 0-arg function often hides implicit external state or a constant value: replace pure constants with `constant(...)`, pass explicit dependencies/inputs as a single domain parameter, or keep `() => expr` only inside lazy combinators.',
   )(paramCount === 0);
 
 const makeArrowArityError = (ctx: RuleContext) => (n: ts.ArrowFunction | ts.FunctionExpression) => {
@@ -319,7 +319,7 @@ const makeCurryDepthError = (ctx: RuleContext) => (n: ts.ArrowFunction) => {
     node: n,
     message: `Curried chain of depth ${depth} exceeds the maximum allowed depth of 3.`,
     fixGuidance:
-      'Collapse parameters into a single named input record (`(input: FnInput) => ...`), or use at most a 2-level curry (`(ctx) => (input: FnInput) => ...`) when the outer argument is reused via partial application.',
+      'A deep curried chain usually means several parameters belong to a single domain concept or environment: group related arguments into a named domain record (or `Reader` env) and keep at most a 2-level `(ctx) => (input) => ...` split when partially applied.',
   });
 };
 
@@ -352,7 +352,7 @@ const makeCallArityError = (ctx: RuleContext) => (n: ts.CallExpression) =>
     node: n,
     message: `Multi-argument call (${callArgCount(n)} args) violates unary-arity rule.`,
     fixGuidance:
-      'Refactor the target function to take a single named Input/Domain Record (`f({ ... })`), or at most a 2-level curry (`f(ctx)(input)`) if partially applied.',
+      'Refactor the target function to accept a single named domain record representing these cohesive arguments (`f({ ... })`), or a 2-level `(ctx)(input)` curry when outer context is partially applied.',
   });
 
 const checkCallArity = (ctx: RuleContext) =>
@@ -438,7 +438,7 @@ const makeInlineLambdaError = (ctx: RuleContext) => (n: ts.ArrowFunction | ts.Fu
     message:
       'Inline anonymous lambda is forbidden; extract to a named private unary function or use an Optic.',
     fixGuidance:
-      'Extract this lambda into a named top-level `const fn = ...` or replace property access with a `monocle-ts` Optic.',
+      'Give this transformation a meaningful domain name by extracting it to a private `const <domainStep> = ...` (or use a `monocle-ts` Optic for pure structural focus) so the enclosing pipeline reads as domain intent.',
   });
 
 const checkInlineLambdas = (ctx: RuleContext) =>

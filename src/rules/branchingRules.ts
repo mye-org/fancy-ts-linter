@@ -38,7 +38,7 @@ const toNoTernaryError = (ctx: RuleContext) => (n: ts.ConditionalExpression) =>
     node: n,
     message: 'Ternary operator `? :` is forbidden.',
     fixGuidance:
-      'Use `fp-ts` (`B.match`, `O.fromPredicate`, `E.fromPredicate`), exhaustive record dispatch, or `ts-pattern`.',
+      'Consider whether this branch reflects distinct domain states or a domain invariant: model it with a discriminated union + `ts-pattern`, `E.fromPredicate`/`O.fromPredicate`, exhaustive record dispatch, or `B.match`.',
   });
 
 const checkNoTernary = (ctx: RuleContext) =>
@@ -61,7 +61,7 @@ const toNoNullishError = (ctx: RuleContext) => (n: ts.Node) =>
     node: n,
     message: 'Optional chaining `?.` and nullish coalescing `??` are forbidden.',
     fixGuidance:
-      'Lift nullable values into `fp-ts/Option` via `O.fromNullable` and compose with `O.map` / `O.getOrElse`.',
+      'Ask why this value can be nullish in the domain: model distinct presence/absence states with a discriminated union, or lift external nullables at the boundary with `O.fromNullable` and compose with `O.map` / `O.getOrElse`.',
   });
 
 const checkNoNullishOperators = (ctx: RuleContext) =>
@@ -146,9 +146,9 @@ const isOtherwiseTerminal = (terminal: string) => terminal === 'otherwise';
 const tsPatternFixGuidance = (n: ts.CallExpression) =>
   B.match(
     () =>
-      'Terminate the `ts-pattern` chain with `.exhaustive()` (or `.otherwise(...)` when matching an open/non-union type) instead of `.run()`.',
+      'Terminate the `ts-pattern` chain with `.exhaustive()` so the compiler verifies all domain cases are covered (or `.otherwise(...)` only for open/non-union types) instead of `.run()`.',
     () =>
-      'This `match(...)` targets a closed union/ADT; replace `.otherwise(...)` with explicit `.with(...)` cases and `.exhaustive()`.',
+      'This `match(...)` targets a closed domain union/ADT; handle every domain variant explicitly with `.with(...)` and `.exhaustive()` instead of hiding variants behind `.otherwise(...)`.',
   )(O.exists(isOtherwiseTerminal)(findTerminalMethod(n)));
 
 const toTsPatternExhaustiveError = (ctx: RuleContext) => (n: ts.CallExpression) =>

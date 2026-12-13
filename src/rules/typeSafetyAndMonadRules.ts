@@ -54,7 +54,7 @@ const makeAnyError = (ctx: RuleContext) => (n: ts.Node) =>
     node: n,
     message: 'Explicit `any` type is forbidden.',
     fixGuidance:
-      'Replace `any` with `unknown` and narrow with `ts-pattern` or a `Prism`/decoder.',
+      'Identify the concrete domain type or boundary schema this value represents; if it comes from an untyped boundary, type it as `unknown` and decode/narrow into a domain type via `ts-pattern` or a `Prism`/decoder.',
   });
 
 const makeAsError = (ctx: RuleContext) => (n: ts.AsExpression) =>
@@ -65,7 +65,7 @@ const makeAsError = (ctx: RuleContext) => (n: ts.AsExpression) =>
     message:
       'Unsafe type assertion `as ...` is forbidden (`satisfies` and `as const` are allowed).',
     fixGuidance:
-      'Use `satisfies` for type checking, `ts-pattern` for narrowing, or `newtype-ts` `iso`/`prism`.',
+      'Ask why a type cast is needed—usually a missing domain invariant, union variant, or boundary decoder. Replace `as` with `satisfies`, `ts-pattern` narrowing, or a smart constructor/`newtype-ts` `prism` that proves the invariant.',
   });
 
 const makeAngleError = (ctx: RuleContext) => (n: ts.TypeAssertion) =>
@@ -74,7 +74,8 @@ const makeAngleError = (ctx: RuleContext) => (n: ts.TypeAssertion) =>
     category: 'type-safety',
     node: n,
     message: 'Angle-bracket type assertion `<T>x` is forbidden.',
-    fixGuidance: 'Use `satisfies` or proper type narrowing.',
+    fixGuidance:
+      'Avoid forcing types with `<T>x`; model the actual domain states and verify them via `satisfies`, `ts-pattern` narrowing, or a smart constructor.',
   });
 
 const makeNonNullError = (ctx: RuleContext) => (n: ts.NonNullExpression) =>
@@ -83,7 +84,8 @@ const makeNonNullError = (ctx: RuleContext) => (n: ts.NonNullExpression) =>
     category: 'type-safety',
     node: n,
     message: 'Non-null assertion `!` is forbidden.',
-    fixGuidance: 'Lift nullable values into `fp-ts/Option` via `O.fromNullable`.',
+    fixGuidance:
+      'Ask why this value might be absent in the domain: refine the upstream type or discriminated union so the invariant holds by construction, or lift external nullables at the boundary with `O.fromNullable`.',
   });
 
 const checkTypeHoles = (ctx: RuleContext) => (nodes: ReadonlyArray<ts.Node>) => [
@@ -153,7 +155,7 @@ const makeNullableBindingError = (ctx: RuleContext) => (b: BindingInfo) =>
     node: b.declaration,
     message: `Binding \`${b.name}\` uses \`null\` or \`undefined\` in its signature.`,
     fixGuidance:
-      'Replace nullable types with `fp-ts/Option` (`O.Option<T>`) and lift external nullables via `O.fromNullable`.',
+      'Consider what domain concept or distinct state `null`/`undefined` represents here: model distinct domain states with a discriminated union, or use `O.Option<T>` (lifted via `O.fromNullable` at external boundaries) when absence carries no separate domain meaning.',
   });
 
 const checkNullableBinding = (ctx: RuleContext) => (b: BindingInfo) =>
@@ -272,7 +274,7 @@ const makeRawPromiseBindingError = (ctx: RuleContext) => (b: BindingInfo) =>
     node: b.declaration,
     message: `Binding \`${b.name}\` exposes raw \`Promise<T>\` instead of \`Task\` / \`TaskEither\`.`,
     fixGuidance:
-      'Wrap Promises at the boundary with `TE.tryCatch` / `T.of` and type signatures with `Task<T>` or `TaskEither<E, A>`.',
+      'Keep async effects explicit and composable: wrap boundary Promises with `TE.tryCatch` / `T.of`, type signatures with `Task<T>` or `TaskEither<DomainError, A>`, and model failure modes as a domain error union rather than untyped rejections.',
   });
 
 const checkRawPromiseBinding = (ctx: RuleContext) => (b: BindingInfo) =>
@@ -305,7 +307,7 @@ const makeNestedSpreadError = (ctx: RuleContext) => (n: ts.ObjectLiteralExpressi
     node: n,
     message: 'Nested object spread `{ ...a, b: { ...a.b, ... } }` is forbidden.',
     fixGuidance:
-      'Use `monocle-ts` Optics (`Lens.fromPath`, `Lens.fromProp` + `modify`) for immutable nested updates.',
+      'Consider whether this deep nested update signals a missing sub-domain transformation or value object; extract the inner update as a domain helper or use `monocle-ts` Optics (`Lens.fromPath` / `Lens.fromProp` + `modify`).',
   });
 
 const checkNestedSpreads = (ctx: RuleContext) =>

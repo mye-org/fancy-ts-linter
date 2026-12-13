@@ -68,9 +68,9 @@ const makeMultiBoolHints = ({ td, boolFields }: MultiBoolInput) => {
       priority: 'high',
       location: { line: typeLineLens.get(td), column: typeColLens.get(td) },
       evidence: isoHintEvidence.wrap(`Type \`${td.name}\` has ${boolFields.length} boolean flags (${RA.map(getFieldName)(boolFields).join(', ')}), creating ${2 ** boolFields.length} possible flag combinations.`),
-      suggestion: isoHintSuggestion.wrap(`Replace boolean flags on \`${td.name}\` with a Discriminated Union Sum Type (\`_tag\`) so illegal state combinations are unrepresentable.`),
+      suggestion: isoHintSuggestion.wrap(`Replace boolean flags on \`${td.name}\` with a Discriminated Union Sum Type (\`_tag\`) named after the actual domain states so illegal flag combinations are unrepresentable.`),
       suggestedSignature: O.some(
-        `export type ${td.name} = { readonly _tag: 'StateA'; ... } | { readonly _tag: 'StateB'; ... }`,
+        `export type ${td.name} = { readonly _tag: '<DomainStateA>'; ... } | { readonly _tag: '<DomainStateB>'; ... }`,
       ),
       researchQuestions: [
         `Which combinations of (${RA.map(getFieldName)(boolFields).join(', ')}) are actually valid in the domain?`,

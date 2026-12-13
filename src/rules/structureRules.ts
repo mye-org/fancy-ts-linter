@@ -64,7 +64,7 @@ const toZeroExportsError = (ctx: RuleContext) => [
     node: ctx.sourceFile,
     message: 'Module must export exactly one runtime function, found 0.',
     fixGuidance:
-      'Add `export const main = <fn> satisfies ExportedType;` as the sole runtime export.',
+      'Identify the single domain capability this module owns and export it as `export const <domainAction> = <fn> satisfies <DomainFnType>;` (or co-locate pure types with the module that owns the behavior).',
   }),
 ];
 
@@ -76,7 +76,8 @@ const toExtraExportError =
       category: 'structure',
       node: stmt,
       message: `Module must have exactly one runtime export, found ${totalCount}.`,
-      fixGuidance: 'Keep only one exported function and unexport all private helpers.',
+      fixGuidance:
+        'Each module should represent one cohesive domain capability: keep the primary domain entry point exported, unexport internal helpers, or split distinct domain capabilities into their own modules.',
     });
 
 const toMultipleExportsErrors = ({
@@ -122,7 +123,7 @@ const checkBindingFnKind = (ctx: RuleContext) => (b: BindingInfo) =>
         node: b.declaration,
         message: `Exported binding \`${b.name}\` must be a unary function (or \`flow(...)\` composition).`,
         fixGuidance:
-          'Define the exported function using `export const name = fn satisfies FnType;` (e.g., an arrow function, `flow(...)`, or helper reference).',
+          'Modules export a single domain operation rather than raw values: express this capability as a unary function (`export const <name> = <fn> satisfies <FnType>;`) or move static config/data into a private constant or domain input.',
       }),
     ],
     constant(RA.empty),
@@ -162,7 +163,7 @@ const checkBindingSatisfies = (ctx: RuleContext) => (b: BindingInfo) =>
         category: 'export-satisfies',
         node: b.declaration,
         message: `Exported function \`${b.name}\` must use the \`satisfies\` keyword to specify its function type and return type.`,
-        fixGuidance: `Append \`satisfies ExportedFnType\` matching inferred signature \`${b.signature}\`.`,
+        fixGuidance: `Name the exported domain contract as a type alias and pin it with \`satisfies <DomainFnType>\` (inferred signature: \`${b.signature}\`).`,
       }),
     ],
     constant(RA.empty),
@@ -196,7 +197,7 @@ const toDisallowedStatementError = (ctx: RuleContext) => (stmt: ts.Statement) =>
     message:
       'Disallowed top-level declaration. Only imports, types, private const functions/optics/matchers/immutable constants, and one exported function are allowed.',
     fixGuidance:
-      'Convert to `type` / `export type` or a private `const` unary arrow function / `flow`.',
+      'Model domain data with `type` / discriminated unions and domain behavior with pure unary `const` functions or `flow(...)`, rather than classes, enums, or imperative top-level statements.',
   });
 
 const checkDisallowedTopLevelStatements = (ctx: RuleContext) =>
@@ -251,7 +252,7 @@ const toDisallowedOtherBindingError = (ctx: RuleContext) => (b: BindingInfo) =>
     node: b.declaration,
     message: `Top-level constant \`${b.name}\` is not a unary function, \`flow\`, Optic, ADT matcher, typeclass instance, or pure immutable constant.`,
     fixGuidance:
-      'Use a pure immutable literal/`as const` constant, inline into a domain function, convert to a unary function/Optic, or lift into a module parameter.',
+      'Avoid module-level computed state: ask whether this value belongs as a domain input/environment (`Reader`), a pure immutable `as const` domain constant, or a named unary helper/Optic.',
   });
 
 const checkDisallowedOtherBindings = (ctx: RuleContext) =>

@@ -61,7 +61,7 @@ const toNoBlockBodyError = (ctx: RuleContext) => (n: ts.Node) =>
     message:
       'Imperative function block body `{ ... }` is forbidden; only expression bodies or pure `const`-binding blocks ending in a single `return <expr>;` are allowed.',
     fixGuidance:
-      'Convert the block body to a single expression, a pure `const ...; return <expr>;` block, or decompose steps into a `flow(...)`.',
+      'Identify the distinct domain steps inside this block and decompose them into named unary helpers composed with `flow(...)` (or a single pure expression / `const`-binding block ending in `return <expr>;`).',
   });
 
 const checkNoBlockBody = (ctx: RuleContext) =>
@@ -105,11 +105,12 @@ const imperativeFixGuidance = (kind: ts.SyntaxKind) =>
     .with(
       ts.SyntaxKind.IfStatement,
       () =>
-        'Replace `if` with `B.match`, `O.fromPredicate` / `E.fromPredicate`, or `ts-pattern` `match(...)`.',
+        'Replace `if` by modeling the condition as an explicit domain distinction: use a discriminated union + `ts-pattern` `match(...)`, `E.fromPredicate` / `O.fromPredicate` for domain invariants, or `B.match` for binary choices.',
     )
     .with(
       ts.SyntaxKind.SwitchStatement,
-      () => 'Replace `switch` with `ts-pattern` `match(...).with(...).exhaustive()`.',
+      () =>
+        'Model the cases as a closed domain union/ADT and replace `switch` with exhaustive `ts-pattern` `match(...).with(...).exhaustive()` so every domain state is handled.',
     )
     .with(
       ts.SyntaxKind.ForStatement,
@@ -118,21 +119,23 @@ const imperativeFixGuidance = (kind: ts.SyntaxKind) =>
       ts.SyntaxKind.WhileStatement,
       ts.SyntaxKind.DoStatement,
       () =>
-        'Replace loop with `fp-ts/ReadonlyArray` combinators (`RA.map`, `RA.filterMap`, `RA.reduce`, `RA.unfold`).',
+        'Express the collection transformation declaratively by intent (mapping, filtering, folding, or unfolding) using `fp-ts/ReadonlyArray` combinators (`RA.map`, `RA.filterMap`, `RA.reduce`, `RA.unfold`) and domain-named step functions.',
     )
     .with(
       ts.SyntaxKind.TryStatement,
       ts.SyntaxKind.ThrowStatement,
-      () => 'Replace `try`/`throw` with `E.tryCatch` / `TE.tryCatch` and return `Either`/`TaskEither`.',
+      () =>
+        'Replace `try`/`throw` with explicit domain failure modeling: define a domain error union and return `Either<DomainError, A>` / `TaskEither<DomainError, A>` via `E.tryCatch` / `TE.tryCatch`.',
     )
     .with(
       ts.SyntaxKind.AwaitExpression,
       ts.SyntaxKind.AsyncKeyword,
       () =>
-        'Replace `async`/`await` with `Task`/`TaskEither` composed via `TE.chain` / `TE.map` in `flow(...)`.',
+        'Replace `async`/`await` with `Task`/`TaskEither` composed via `TE.chain` / `TE.map` in `flow(...)`, keeping pure domain transformations separate from async I/O steps.',
     )
     .otherwise(
-      () => 'Replace mutable variable or assignment with immutable `const` bindings or `RA.reduce`.',
+      () =>
+        'Instead of mutating state in place, model each transition as a pure transformation from previous state to next state using immutable `const` bindings, `flow(...)`, or `RA.reduce`.',
     );
 
 const toNoImperativeError = (ctx: RuleContext) => (n: ts.Node) =>
@@ -186,7 +189,7 @@ const toNoMutatingMethodError = (ctx: RuleContext) => (n: ts.Node) =>
     node: n,
     message: 'Mutating or imperative method call is forbidden.',
     fixGuidance:
-      'Use immutable `fp-ts/ReadonlyArray` (`RA.append`, `RA.sort`, `RA.reverse`, `RA.map`) or `monocle-ts` Optics.',
+      'Treat domain collections and records as immutable values: express the state transition with `fp-ts/ReadonlyArray` (`RA.append`, `RA.sort`, `RA.reverse`, `RA.map`) or `monocle-ts` Optics.',
   });
 
 const checkNoMutatingMethods = (ctx: RuleContext) =>

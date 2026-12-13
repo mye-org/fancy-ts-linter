@@ -69,7 +69,7 @@ const toTypeHoleError = (ctx: RuleContext) => (n: ts.Node) =>
     node: n,
     message: 'Type holes (`any`, `as` casts, `<T>x`, `!`) are forbidden in test files.',
     fixGuidance:
-      'Construct strongly-typed test fixtures or use `satisfies` / smart constructors instead of type assertions.',
+      'Construct valid domain fixtures or use `satisfies` / smart constructors instead of type assertions so tests exercise real domain invariants.',
   });
 
 const checkTestNoTypeHoles = (ctx: RuleContext) =>
@@ -139,7 +139,7 @@ const toBranchingError = (ctx: RuleContext) => (n: ts.Node) =>
     message:
       'Control-flow branching (`if`, `switch`, loops, ternary, `try/catch`) is forbidden inside tests.',
     fixGuidance:
-      'Keep each test flat (Arrange-Act-Assert). Split conditional paths into separate `it(...)` cases.',
+      'Keep each test flat (Arrange-Act-Assert). Split each conditional path into a separate `it(...)` case named after the domain scenario it verifies.',
   });
 
 const collectBranchingInTest =
@@ -206,7 +206,7 @@ const toSharedMutableError = (ctx: RuleContext) => (n: ts.Node) =>
     node: n,
     message: 'Shared mutable `let`/`var` state at file or `describe` scope is forbidden.',
     fixGuidance:
-      'Construct fresh fixtures inside each `it(...)` block or via pure factory functions so tests remain isolated.',
+      'Construct fresh domain fixtures inside each `it(...)` block or via pure factory functions so each scenario is isolated and self-describing.',
   });
 
 const checkSharedMutableState = (ctx: RuleContext) =>
@@ -249,7 +249,7 @@ const toNondeterminismError = (ctx: RuleContext) => (n: ts.Node) =>
     message:
       'Non-deterministic or I/O call (`Date.now()`, `new Date()`, `Math.random()`, `fetch`, `fs.*Sync`) in unit test.',
     fixGuidance:
-      'Pass deterministic timestamps/inputs or inject clock/I/O dependencies via `Reader`/`TaskEither` ports.',
+      'Pass explicit domain timestamps/inputs or inject clock/I/O ports via `Reader`/`TaskEither` so tests specify deterministic domain behavior.',
   });
 
 const checkNondeterminism = (ctx: RuleContext) =>
@@ -277,7 +277,8 @@ const toAssertionlessError = (ctx: RuleContext) => (call: ts.CallExpression) =>
     category: 'test-hygiene',
     node: call,
     message: 'Test case has no assertions (`expect`/`assert`) or an empty body.',
-    fixGuidance: 'Assert the expected output or state transition, or remove the dead test case.',
+    fixGuidance:
+      'Assert the expected domain outcome or state transition, or remove the dead test case.',
   });
 
 const isAssertionlessTestCall = (sf: ts.SourceFile) => (call: ts.CallExpression) =>

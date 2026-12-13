@@ -41,7 +41,7 @@ const toNoPipeError = (ctx: RuleContext) => (n: ts.Node) =>
     node: n,
     message: '`pipe(...)` is forbidden; use point-free `flow(...)` composition instead.',
     fixGuidance:
-      'Replace `pipe(x, f, g)` with a named `flow(f, g)` binding and pass `x` at the call boundary.',
+      'Name this domain transformation pipeline as a reusable `const <domainStep> = flow(f, g)` binding and apply it to the input at the call boundary.',
   });
 
 const checkNoPipe = (ctx: RuleContext) =>
@@ -65,7 +65,7 @@ const toNoNestedFlowError = (ctx: RuleContext) => (n: ts.Node) =>
     node: n,
     message: 'Nesting `flow(...)` inside another `flow(...)` is forbidden.',
     fixGuidance:
-      'Hoist the inner `flow(...)` to a named private `const` binding and reference it by name.',
+      'The inner `flow(...)` likely represents a distinct sub-step in the domain workflow—extract it into a domain-named private `const` pipeline and compose it by name.',
   });
 
 const checkNoNestedFlow = (ctx: RuleContext) =>
