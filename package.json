@@ -8,7 +8,12 @@
   "bin": {
     "fancy-ts-linter": "./bin/fancy-ts-linter.mjs"
   },
+  "files": [
+    "bin",
+    "dist"
+  ],
   "scripts": {
+    "prepare": "npm run build",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
