@@ -2,6 +2,7 @@ import * as B from 'fp-ts/lib/boolean.js';
 import { constant, flow } from 'fp-ts/lib/function.js';
 import * as O from 'fp-ts/lib/Option.js';
 import * as RA from 'fp-ts/lib/ReadonlyArray.js';
+import * as S from 'fp-ts/lib/string.js';
 import { Lens } from 'monocle-ts';
 import { iso } from 'newtype-ts';
 import * as ts from 'typescript';
@@ -103,16 +104,38 @@ const handleInvalidExportCount = ({
     () => toZeroExportsError(ctx),
   )(runtimeExports.length === 0);
 
+const isReExportStatement = (stmt: ts.Statement) =>
+  ts.isExportDeclaration(stmt) && stmt.moduleSpecifier !== undefined;
+
+const isLocalRuntimeDeclaration = (stmt: ts.Statement) =>
+  ts.isVariableStatement(stmt) ||
+  ts.isFunctionDeclaration(stmt) ||
+  ts.isClassDeclaration(stmt) ||
+  ts.isEnumDeclaration(stmt) ||
+  ts.isExportAssignment(stmt);
+
+const isPureBarrelFile = (statements: ReadonlyArray<ts.Statement>) =>
+  !RA.some(isLocalRuntimeDeclaration)(statements) && RA.some(isReExportStatement)(statements);
+
 const checkSingleExportCount = (ctx: RuleContext) => {
-  const runtimeExports = RA.filter(isRuntimeExportStatement)(sourceFileStatementsLens.get(ctx));
+  const statements = sourceFileStatementsLens.get(ctx);
+  const runtimeExports = RA.filter(isRuntimeExportStatement)(statements);
   return B.match(
-    () => handleInvalidExportCount({ ctx, runtimeExports }),
+    () =>
+      B.match(
+        () => handleInvalidExportCount({ ctx, runtimeExports }),
+        constant(RA.empty),
+      )(runtimeExports.length === 1),
     constant(RA.empty),
-  )(runtimeExports.length === 1);
+  )(isPureBarrelFile(statements));
 };
 
-const isAllowedExportKind = (kind: BindingInfo['kind']) =>
+const isFunctionExportKind = (kind: BindingInfo['kind']) =>
   ['exported-flow', 'leaf-fn', 'partial-app', 'adt-matcher'].includes(kind);
+
+const isAllowedExportKind = (kind: BindingInfo['kind']) =>
+  isFunctionExportKind(kind) ||
+  ['capability-record', 'immutable-descriptor', 'optic', 'typeclass-instance'].includes(kind);
 
 const checkBindingFnKind = (ctx: RuleContext) => (b: BindingInfo) =>
   B.match(
@@ -121,9 +144,9 @@ const checkBindingFnKind = (ctx: RuleContext) => (b: BindingInfo) =>
         ruleId: 'single-exported-function',
         category: 'structure',
         node: b.declaration,
-        message: `Exported binding \`${b.name}\` must be a unary function (or \`flow(...)\` composition).`,
+        message: `Exported binding \`${b.name}\` must be a function, \`flow(...)\` composition, cohesive capability record, or immutable descriptor.`,
         fixGuidance:
-          'Modules export a single domain operation rather than raw values: express this capability as a unary function (`export const <name> = <fn> satisfies <FnType>;`) or move static config/data into a private constant or domain input.',
+          'Modules export a single domain operation, cohesive capability record (`export const Api = { ... } as const satisfies ApiType;`), or immutable descriptor (`Codec`, `React.Context`, `Optic`, `ReadonlySet`/`ReadonlyMap`, etc.) rather than raw mutable values.',
       }),
     ],
     constant(RA.empty),
@@ -144,16 +167,29 @@ const getSatisfiesNode = (b: BindingInfo) =>
 
 const hasCallSignature = (t: ts.Type) => RA.isNonEmpty(t.getCallSignatures());
 
-const satisfiesSpecifiesFnType =
-  (ctx: RuleContext) =>
-  (node: ts.SatisfiesExpression) =>
-    hasCallSignature(ctx.checker.getTypeFromTypeNode(node.type));
+const isTopOrOpaqueType = (t: ts.Type) =>
+  (t.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any | ts.TypeFlags.NonPrimitive)) !== 0;
+
+const satisfiesSpecifiesValidType =
+  ({ ctx, kind }: { readonly ctx: RuleContext; readonly kind: BindingInfo['kind'] }) =>
+  (node: ts.SatisfiesExpression) => {
+    const t = ctx.checker.getTypeFromTypeNode(node.type);
+    return B.match(
+      () =>
+        B.match(
+          () => !isTopOrOpaqueType(t),
+          () => !isTopOrOpaqueType(t) && RA.isNonEmpty(t.getProperties()),
+        )(kind === 'capability-record'),
+      () => hasCallSignature(t),
+    )(isFunctionExportKind(kind));
+  };
 
 const hasBindingSatisfies = (b: BindingInfo) =>
   b.annotation === 'satisfies' || b.annotation === 'both';
 
 const hasValidSatisfiesType = (ctx: RuleContext) => (b: BindingInfo) =>
-  hasBindingSatisfies(b) && O.exists(satisfiesSpecifiesFnType(ctx))(getSatisfiesNode(b));
+  hasBindingSatisfies(b) &&
+  O.exists(satisfiesSpecifiesValidType({ ctx, kind: b.kind }))(getSatisfiesNode(b));
 
 const checkBindingSatisfies = (ctx: RuleContext) => (b: BindingInfo) =>
   B.match(
@@ -162,8 +198,8 @@ const checkBindingSatisfies = (ctx: RuleContext) => (b: BindingInfo) =>
         ruleId: 'export-requires-satisfies',
         category: 'export-satisfies',
         node: b.declaration,
-        message: `Exported function \`${b.name}\` must use the \`satisfies\` keyword to specify its function type and return type.`,
-        fixGuidance: `Name the exported domain contract as a type alias and pin it with \`satisfies <DomainFnType>\` (inferred signature: \`${b.signature}\`).`,
+        message: `Exported binding \`${b.name}\` must use the \`satisfies\` keyword to specify its contract type.`,
+        fixGuidance: `Name the exported domain contract as a type alias and pin it with \`satisfies <DomainType>\` (inferred signature: \`${b.signature}\`).`,
       }),
     ],
     constant(RA.empty),
@@ -195,9 +231,9 @@ const toDisallowedStatementError = (ctx: RuleContext) => (stmt: ts.Statement) =>
     category: 'structure',
     node: stmt,
     message:
-      'Disallowed top-level declaration. Only imports, types, private const functions/optics/matchers/immutable constants, and one exported function are allowed.',
+      'Disallowed top-level declaration. Only imports, types, private const functions/optics/matchers/immutable constants, and one exported capability are allowed.',
     fixGuidance:
-      'Model domain data with `type` / discriminated unions and domain behavior with pure unary `const` functions or `flow(...)`, rather than classes, enums, or imperative top-level statements.',
+      'Model domain data with `type` / discriminated unions and domain behavior with pure `const` functions or `flow(...)`, rather than classes, enums, or imperative top-level statements.',
   });
 
 const checkDisallowedTopLevelStatements = (ctx: RuleContext) =>
@@ -225,41 +261,169 @@ const isSignedNumericLiteral = (expr: ts.Expression) =>
   (expr.operator === ts.SyntaxKind.MinusToken || expr.operator === ts.SyntaxKind.PlusToken) &&
   ts.isNumericLiteral(expr.operand);
 
-const isImmutablePropInit = (prop: ts.ObjectLiteralElementLike): boolean =>
-  ts.isPropertyAssignment(prop) && isPureImmutableConstantExpr(prop.initializer);
+const PURE_OBJECT_DERIVATION_METHODS = [
+  'freeze',
+  'keys',
+  'values',
+  'entries',
+  'fromEntries',
+] as const;
 
-const isPureImmutableConstantExpr = (raw: ts.Expression): boolean => {
-  const expr = unwrapParens(raw);
-  return (
-    isPrimitiveLiteralExpr(expr) ||
-    isSignedNumericLiteral(expr) ||
-    (isAsConstExpr(expr) && isPureImmutableConstantExpr(expr.expression)) ||
-    (ts.isSatisfiesExpression(expr) && isPureImmutableConstantExpr(expr.expression)) ||
-    (ts.isArrayLiteralExpression(expr) && RA.every(isPureImmutableConstantExpr)(expr.elements)) ||
-    (ts.isObjectLiteralExpression(expr) && RA.every(isImmutablePropInit)(expr.properties))
-  );
+type PureConstContext = {
+  readonly sf: ts.SourceFile;
+  readonly pureNames: ReadonlySet<string>;
+  readonly allowedPureConstructors: ReadonlyArray<string>;
 };
 
-const isDisallowedOtherBinding = (b: BindingInfo) =>
-  b.visibility !== 'exported' &&
-  b.kind === 'other' &&
-  !O.exists(isPureImmutableConstantExpr)(b.initializer);
+const isPureObjectDerivationCallee = (callee: ts.Expression) =>
+  ts.isPropertyAccessExpression(callee) &&
+  ts.isIdentifier(callee.expression) &&
+  callee.expression.text === 'Object' &&
+  RA.elem(S.Eq)(callee.name.text)(PURE_OBJECT_DERIVATION_METHODS);
+
+const toIdentArray = (id: ts.Identifier): ReadonlyArray<string> => [id.text];
+
+const toPropCalleeNames =
+  (fullText: string) =>
+  (pa: ts.PropertyAccessExpression): ReadonlyArray<string> => [fullText, pa.name.text];
+
+const readCalleeNames = (sf: ts.SourceFile) => (callee: ts.Expression): ReadonlyArray<string> => {
+  const fullText = callee.getText(sf).trim();
+  return O.match(
+    () =>
+      O.match(constant<ReadonlyArray<string>>([fullText]), toIdentArray)(
+        O.fromPredicate(ts.isIdentifier)(callee),
+      ),
+    toPropCalleeNames(fullText),
+  )(O.fromPredicate(ts.isPropertyAccessExpression)(callee));
+};
+
+const isAllowedName = (allowed: ReadonlyArray<string>) => (name: string) => allowed.includes(name);
+
+const isAllowedConfiguredConstructor =
+  (pctx: PureConstContext) => (expr: ts.CallExpression | ts.NewExpression) =>
+    RA.some(isAllowedName(pctx.allowedPureConstructors))(
+      readCalleeNames(pctx.sf)(expr.expression),
+    );
+
+const readSpreadExpr = (sp: ts.SpreadElement) => sp.expression;
+
+const isPureArrayElement = (pctx: PureConstContext) => (el: ts.Expression): boolean =>
+  B.match(
+    () => isPureImmutableConstantExpr(pctx)(el),
+    () =>
+      O.exists(isPureImmutableConstantExpr(pctx))(
+        O.map(readSpreadExpr)(O.fromPredicate(ts.isSpreadElement)(el)),
+      ),
+  )(ts.isSpreadElement(el));
+
+const isPureTemplateSpan = (pctx: PureConstContext) => (span: ts.TemplateSpan): boolean =>
+  isPureImmutableConstantExpr(pctx)(span.expression);
+
+const isImmutablePropInit =
+  (pctx: PureConstContext) =>
+  (prop: ts.ObjectLiteralElementLike): boolean =>
+    (ts.isPropertyAssignment(prop) && isPureImmutableConstantExpr(pctx)(prop.initializer)) ||
+    (ts.isShorthandPropertyAssignment(prop) && pctx.pureNames.has(prop.name.text)) ||
+    (ts.isSpreadAssignment(prop) && isPureImmutableConstantExpr(pctx)(prop.expression));
+
+const isPureImmutableConstantExpr =
+  (pctx: PureConstContext) =>
+  (raw: ts.Expression): boolean => {
+    const expr = unwrapParens(raw);
+    return (
+      isPrimitiveLiteralExpr(expr) ||
+      isSignedNumericLiteral(expr) ||
+      (ts.isIdentifier(expr) && pctx.pureNames.has(expr.text)) ||
+      (ts.isPropertyAccessExpression(expr) && isPureImmutableConstantExpr(pctx)(expr.expression)) ||
+      (ts.isTemplateExpression(expr) && RA.every(isPureTemplateSpan(pctx))(expr.templateSpans)) ||
+      (isAsConstExpr(expr) && isPureImmutableConstantExpr(pctx)(expr.expression)) ||
+      (ts.isSatisfiesExpression(expr) && isPureImmutableConstantExpr(pctx)(expr.expression)) ||
+      (ts.isArrayLiteralExpression(expr) && RA.every(isPureArrayElement(pctx))(expr.elements)) ||
+      (ts.isObjectLiteralExpression(expr) && RA.every(isImmutablePropInit(pctx))(expr.properties)) ||
+      (ts.isCallExpression(expr) &&
+        isPureObjectDerivationCallee(expr.expression) &&
+        RA.every(isPureImmutableConstantExpr(pctx))(expr.arguments)) ||
+      ((ts.isCallExpression(expr) || ts.isNewExpression(expr)) &&
+        isAllowedConfiguredConstructor(pctx)(expr))
+    );
+  };
 
 const toDisallowedOtherBindingError = (ctx: RuleContext) => (b: BindingInfo) =>
   makeStructureError(ctx)({
     ruleId: 'no-disallowed-top-level',
     category: 'structure',
     node: b.declaration,
-    message: `Top-level constant \`${b.name}\` is not a unary function, \`flow\`, Optic, ADT matcher, typeclass instance, or pure immutable constant.`,
+    message: `Top-level constant \`${b.name}\` is not a function, \`flow\`, Optic, ADT matcher, typeclass instance, immutable descriptor, or pure immutable constant.`,
     fixGuidance:
-      'Avoid module-level computed state: ask whether this value belongs as a domain input/environment (`Reader`), a pure immutable `as const` domain constant, or a named unary helper/Optic.',
+      'Avoid module-level computed state: ask whether this value belongs as a domain input/environment (`Reader`), a pure immutable `as const` / derived constant (`Object.freeze`/`Object.keys`), an immutable descriptor (`Codec`, `React.Context`, `ReadonlySet`/`ReadonlyMap`, or configured `--allow-pure-constructor`), or a named helper/Optic.',
   });
 
-const checkDisallowedOtherBindings = (ctx: RuleContext) =>
-  flow(
-    RA.filter(isDisallowedOtherBinding),
-    RA.map(toDisallowedOtherBindingError(ctx)),
-  )(irBindingsLens.get(ctx));
+type PureScanState = {
+  readonly remaining: ReadonlyArray<BindingInfo>;
+  readonly pureNames: ReadonlySet<string>;
+};
+
+const addPureName = (pureNames: ReadonlySet<string>) => (name: string) =>
+  new Set([...pureNames, name]);
+
+const advancePureScan =
+  ({
+    ctx,
+    allowedPureConstructors,
+    state,
+  }: {
+    readonly ctx: RuleContext;
+    readonly allowedPureConstructors: ReadonlyArray<string>;
+    readonly state: PureScanState;
+  }) =>
+  (b: BindingInfo): readonly [O.Option<DiagnosticError>, PureScanState] => {
+    const nameStr = String(b.name);
+    const pctx: PureConstContext = {
+      sf: ctx.sourceFile,
+      pureNames: state.pureNames,
+      allowedPureConstructors,
+    };
+    const isPrivateOther = b.visibility !== 'exported' && b.kind === 'other';
+    const isValidPureOther =
+      isPrivateOther && O.exists(isPureImmutableConstantExpr(pctx))(b.initializer);
+    const tracksPureName =
+      b.kind === 'immutable-descriptor' ||
+      b.kind === 'optic' ||
+      b.kind === 'typeclass-instance' ||
+      isValidPureOther;
+    const nextPureNames = B.match(
+      () => state.pureNames,
+      () => addPureName(state.pureNames)(nameStr),
+    )(tracksPureName);
+    const maybeErr = B.match(
+      constant<O.Option<DiagnosticError>>(O.none),
+      () => O.some(toDisallowedOtherBindingError(ctx)(b)),
+    )(isPrivateOther && !isValidPureOther);
+    return [maybeErr, { remaining: state.remaining.slice(1), pureNames: nextPureNames }];
+  };
+
+const stepPureScan =
+  ({
+    ctx,
+    allowedPureConstructors,
+  }: {
+    readonly ctx: RuleContext;
+    readonly allowedPureConstructors: ReadonlyArray<string>;
+  }) =>
+  (state: PureScanState): O.Option<readonly [O.Option<DiagnosticError>, PureScanState]> =>
+    O.map(advancePureScan({ ctx, allowedPureConstructors, state }))(RA.head(state.remaining));
+
+const checkDisallowedOtherBindings = (ctx: RuleContext) => {
+  const allowedPureConstructors = O.getOrElse(constant<ReadonlyArray<string>>(RA.empty))(
+    ctx.options.allowedPureConstructors,
+  );
+  const initialState: PureScanState = {
+    remaining: irBindingsLens.get(ctx),
+    pureNames: new Set<string>(),
+  };
+  return RA.compact(RA.unfold(initialState, stepPureScan({ ctx, allowedPureConstructors })));
+};
 
 export const checkStructureRules = ((ctx: RuleContext): ReadonlyArray<DiagnosticError> => [
   ...checkSingleExportCount(ctx),

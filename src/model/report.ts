@@ -83,6 +83,8 @@ export type NodeKind =
   | 'optic'
   | 'adt-matcher'
   | 'typeclass-instance'
+  | 'capability-record'
+  | 'immutable-descriptor'
   | 'other';
 
 export type TypeFlowNode = {
@@ -130,6 +132,8 @@ export type AnalyzeOptions = {
   readonly minPatternOccurrences: O.Option<number>;
   readonly minDirModules: O.Option<number>;
   readonly excludePatterns: O.Option<ReadonlyArray<string>>;
+  readonly allowedPureConstructors: O.Option<ReadonlyArray<string>>;
+  readonly allowedImmutableTypes: O.Option<ReadonlyArray<string>>;
 };
 
 export type ImportInfo = {
@@ -196,6 +200,9 @@ export type TypeInspector = {
   readonly isUnaryFunctionType: (type: ts.Type) => boolean;
   readonly isOpticType: (type: ts.Type) => boolean;
   readonly isTypeclassInstance: (type: ts.Type) => boolean;
+  readonly isImmutableDescriptorType: (
+    allowedImmutableTypes: ReadonlyArray<string>,
+  ) => (type: ts.Type) => boolean;
   readonly isNewtypeBrand: (type: ts.Type) => boolean;
   readonly isTsPatternMatch: (node: ts.Node) => boolean;
   readonly hasNullablePart: (type: ts.Type) => boolean;

@@ -139,6 +139,8 @@ const resolveAnalyzeOptions = (options: AnalyzeOptions) => ({
   ),
   minDirModules: isoModuleCount.wrap(O.getOrElse(defaultThree)(options.minDirModules)),
   excludePatterns: O.getOrElse(emptyStrings)(options.excludePatterns),
+  allowedPureConstructors: O.getOrElse(emptyStrings)(options.allowedPureConstructors),
+  allowedImmutableTypes: O.getOrElse(emptyStrings)(options.allowedImmutableTypes),
 });
 
 const toAnalyzeOptions = (options: ResolvedAnalyzeOptions) => ({
@@ -149,6 +151,8 @@ const toAnalyzeOptions = (options: ResolvedAnalyzeOptions) => ({
   minPatternOccurrences: O.some(isoOccurrenceCount.unwrap(options.minPatternOccurrences)),
   minDirModules: O.some(isoModuleCount.unwrap(options.minDirModules)),
   excludePatterns: O.some(options.excludePatterns),
+  allowedPureConstructors: O.some(options.allowedPureConstructors),
+  allowedImmutableTypes: O.some(options.allowedImmutableTypes),
 });
 
 const analyzeSourceFile = ({
@@ -161,6 +165,8 @@ const analyzeSourceFile = ({
     sourceFile: sf,
     checker: loaded.checker,
     inspector,
+    allowedPureConstructors: options.allowedPureConstructors,
+    allowedImmutableTypes: options.allowedImmutableTypes,
   });
   const ctx: RuleContext = {
     sourceFile: sf,

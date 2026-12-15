@@ -1322,9 +1322,15 @@ const resolveModuleEntry =
   }) =>
   (sf: ts.SourceFile): readonly [string, ResolvedModuleData] => {
     const abs = path.resolve(sf.fileName);
-    const ir = O.getOrElse(() => extractModuleIR({ sourceFile: sf, checker, inspector }))(
-      liftNullable(preExtractedIRs.get(abs)),
-    );
+    const ir = O.getOrElse(() =>
+      extractModuleIR({
+        sourceFile: sf,
+        checker,
+        inspector,
+        allowedPureConstructors: [],
+        allowedImmutableTypes: [],
+      }),
+    )(liftNullable(preExtractedIRs.get(abs)));
     const { isBarrel, isTypeOnlyModule } = detectBarrelAndTypeOnly(sf)(ir);
     const primaryExport = findPrimaryExportedBinding(ir);
     const refs = resolveModuleReferences({ program, inScopeFiles: inScopeFileSet, resolutionCache })(

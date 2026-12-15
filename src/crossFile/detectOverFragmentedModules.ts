@@ -5,6 +5,7 @@ import * as RA from 'fp-ts/lib/ReadonlyArray.js';
 import * as RM from 'fp-ts/lib/ReadonlyMap.js';
 import * as S from 'fp-ts/lib/string.js';
 import { iso } from 'newtype-ts';
+import * as ts from 'typescript';
 import type { FilePath } from '../graph/toRelativePosixPath.js';
 import type {
   BuiltProjectDag,
@@ -110,6 +111,35 @@ const buildIfTarget =
       () => O.some(createFragmentedHint({ mod, soleCaller, loc, privBindingCount, outCount })),
     )(mod.scope === 'target' || soleCaller.scope === 'target');
 
+const isRuntimeExportDecl = (stmt: ts.Statement): stmt is ts.ExportDeclaration =>
+  ts.isExportDeclaration(stmt) && !stmt.isTypeOnly;
+
+const exportSpecifierMatches = (sym: string) => (spec: ts.ExportSpecifier) =>
+  spec.name.text === sym ||
+  O.exists((prop: ts.ModuleExportName) => prop.text === sym)(O.fromNullable(spec.propertyName));
+
+const exportClauseMatches = (sym: string) => (clause: ts.NamedExportBindings): boolean =>
+  B.match(
+    () => ts.isNamespaceExport(clause),
+    () =>
+      O.exists(RA.some(exportSpecifierMatches(sym)))(
+        O.map((named: ts.NamedExports) => named.elements)(O.fromPredicate(ts.isNamedExports)(clause)),
+      ),
+  )(ts.isNamedExports(clause));
+
+const exportDeclReExportsSymbol = (sym: string) => (decl: ts.ExportDeclaration): boolean =>
+  O.match(constant(true), exportClauseMatches(sym))(O.fromNullable(decl.exportClause));
+
+const callerReExportsSymbol = (caller: ResolvedModuleData) => (sym: string): boolean =>
+  RA.some(exportDeclReExportsSymbol(sym))(
+    RA.filter(isRuntimeExportDecl)(caller.sourceFile.statements),
+  );
+
+const isReExportedByCaller =
+  (mod: ResolvedModuleData) =>
+  (caller: ResolvedModuleData): boolean =>
+    isBarrelMod(caller) || O.exists(callerReExportsSymbol(caller))(mod.exportedFunction);
+
 const inspectModule =
   (dag: BuiltProjectDag) =>
   (mod: ResolvedModuleData): O.Option<CrossFileHint> => {
@@ -118,7 +148,7 @@ const inspectModule =
       getEdgeTargets(dag.runtimeInEdges)(filePath),
     );
     const nonBarrelCallers = RA.filter(isNotBarrelMod)(inModules);
-    const isReExportedByBarrel = RA.some(isBarrelMod)(inModules);
+    const isReExported = RA.some(isReExportedByCaller(mod))(inModules);
     const outCount = getEdgeTargets(dag.runtimeOutEdges)(filePath).length;
     const loc = countNonEmptyLines(mod);
     const privBindingCount = RA.filter(isPrivateBinding)(mod.ir.bindings).length;
@@ -128,7 +158,7 @@ const inspectModule =
 
     const isOverFragmented =
       isRuntimeMod(mod) &&
-      !isReExportedByBarrel &&
+      !isReExported &&
       nonBarrelCallers.length === 1 &&
       outCount <= 1 &&
       loc <= 25 &&

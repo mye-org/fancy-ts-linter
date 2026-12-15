@@ -83,6 +83,8 @@ export const calcRefund = ((r: RefundAmount) => r.amountCents) satisfies CalcRef
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
 
@@ -145,6 +147,8 @@ export const parseC = flow(E.fromPredicate(isAdult, err), E.chain(checkCap), E.m
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
 
@@ -205,6 +209,8 @@ export const mergeInvoice = ((a: Invoice) => (b: Invoice) => ({ invoiceId: a.inv
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
 
@@ -259,6 +265,8 @@ export const handleAccount = ((env: AppEnv) => (id: string) => loadAccount(env)(
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
 
@@ -323,6 +331,8 @@ export const calcRate = ((code: string) => (fetchFx(code) ? code : code)) satisf
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
 

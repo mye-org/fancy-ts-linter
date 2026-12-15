@@ -264,24 +264,16 @@ const isAllowedInlineArrow = (n: ts.ArrowFunction | ts.FunctionExpression) =>
 
 const isNonUnaryArrow = (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression =>
   (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) &&
-  paramLengthLens.get(n) !== 1 &&
-  !(ts.isArrowFunction(n) && isLazyBranchThunk(n));
-
-const arrowArityFixGuidance = (paramCount: number) =>
-  B.match(
-    () =>
-      'Multiple parameters often indicate a missing domain concept or value object: group cohesive inputs into a named domain record (`(input: <DomainConcept>) => ...`), or separate stable context from domain input with a 2-level curry (`(ctx) => (input) => ...`) when partially applied.',
-    () =>
-      'A 0-arg function often hides implicit external state or a constant value: replace pure constants with `constant(...)`, pass explicit dependencies/inputs as a single domain parameter, or keep `() => expr` only inside lazy combinators.',
-  )(paramCount === 0);
+  paramLengthLens.get(n) > 1;
 
 const makeArrowArityError = (ctx: RuleContext) => (n: ts.ArrowFunction | ts.FunctionExpression) => {
   const paramCount = paramLengthLens.get(n);
   return makePfError(ctx)({
     ruleId: 'unary-arity-only',
     node: n,
-    message: `Function must have arity 1 (single parameter), found ${paramCount} parameter(s).`,
-    fixGuidance: arrowArityFixGuidance(paramCount),
+    message: `Function must have arity at most 1 (0 or 1 parameter), found ${paramCount} parameter(s).`,
+    fixGuidance:
+      'Multiple parameters often indicate a missing domain concept or value object: group cohesive inputs into a named domain record (`(input: <DomainConcept>) => ...`), or separate stable context from domain input with a 2-level curry (`(ctx) => (input) => ...`) when partially applied.',
   });
 };
 

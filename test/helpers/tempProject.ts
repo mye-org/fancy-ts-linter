@@ -46,6 +46,8 @@ export const analyzeInTempDir = (dir: string, targetRel: string) => {
     minPatternOccurrences: O.none,
     minDirModules: O.none,
     excludePatterns: O.none,
+    allowedPureConstructors: O.none,
+    allowedImmutableTypes: O.none,
   };
   const res = analyzeFiles({
     filePaths: [path.join(dir, targetRel)],
@@ -76,5 +78,7 @@ export const analyzeMissingFile = (dir: string, targetRel: string) =>
       minPatternOccurrences: O.none,
       minDirModules: O.none,
       excludePatterns: O.none,
+      allowedPureConstructors: O.none,
+      allowedImmutableTypes: O.none,
     },
   });

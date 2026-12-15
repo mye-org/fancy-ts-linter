@@ -42,6 +42,8 @@ node bin/fancy-ts-linter.mjs <file-or-dir...> [options]
 | `--min-pattern-occurrences <n>` | `3` | Minimum distinct files for cross-file pattern discovery |
 | `--min-dir-modules <n>` | `3` | Minimum non-barrel modules in a directory for junk-drawer cohesion analysis |
 | `--exclude <pattern>` | `[]` | Repeatable glob or substring path pattern to exclude |
+| `--allow-pure-constructor <name>` | `[]` | Repeatable pure top-level constructor/combinator callee to allow (e.g. `prismCodec`, `createSlice`) |
+| `--allow-immutable-type <name>` | `[]` | Repeatable immutable descriptor type name to allow at top level |
 | `--help` | `false` | Show CLI usage |
 
 | Exit Code | Meaning |
@@ -97,13 +99,13 @@ export const priceOrder = flow(
 | :--- | :--- | :--- |
 | `TS*` | `tsc` | Zero TypeScript compiler syntactic/semantic diagnostics |
 | `no-type-holes` | `type-safety` | Forbids `any`, `as` casts (except `as const`), `<T>x`, and `!` non-null assertions (`satisfies` allowed) |
-| `single-exported-function` | `structure` | Exactly 1 runtime export (a single unary function or `flow(...)` composition) |
-| `export-requires-satisfies` | `export-satisfies` | Exported function must use `satisfies <Type>` |
-| `no-disallowed-top-level` | `structure` | Only imports, types, private functions, Optics, ADT matchers, and `fp-ts` typeclass instances |
+| `single-exported-function` | `structure` | Exactly 1 runtime export (function, `flow(...)`, cohesive capability record `as const`, or immutable descriptor like `Codec`/`React.Context`/`Optic`/`ReadonlySet`/`ReadonlyMap`; pure barrels exempt) |
+| `export-requires-satisfies` | `export-satisfies` | Exported capability/descriptor must use `satisfies <Type>` |
+| `no-disallowed-top-level` | `structure` | Only imports, types, private functions, Optics, ADT matchers, `fp-ts` typeclass instances, immutable descriptors, and pure/derived immutable constants (`Object.freeze`/`Object.keys`/configured pure constructors) |
 | `no-pipe` | `point-free` | Forbids `pipe(...)` everywhere |
 | `no-nested-flow` | `point-free` | Forbids `flow(...)` nested inside another `flow(...)` |
 | `no-trivial-flow` | `point-free` | Forbids 0-step or 1-step `flow(f)` |
-| `unary-arity-only` | `point-free` | All functions must have arity 1 (except 0-arg lazy thunks in branching combinators; use a named Input/Domain Record, or at most 2–3 curried levels when partially applied) |
+| `unary-arity-only` | `point-free` | Functions must have arity at most 1 (0-arg pure factories/hooks and unary functions allowed; multi-arg functions must use a named Input/Domain Record, or at most 2–3 curried levels when partially applied) |
 | `max-curry-depth` | `point-free` | Forbids curried chains deeper than 3 levels (`a => b => c => d => ...`); collapse into an input record or 2-level `(ctx) => (input)` |
 | `no-inline-lambda` | `point-free` | Forbids complex anonymous lambdas (permits trivial projections, trivial predicates, and lazy thunks in branching combinators) |
 | `no-eta-reducible` | `point-free` | Forbids `x => f(x)` wrappers (exempts method-binding wrappers `x => obj.method(x)`) |

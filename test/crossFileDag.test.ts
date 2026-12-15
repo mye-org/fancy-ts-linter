@@ -101,6 +101,8 @@ export const lowerText = ((s: string) => s.toLowerCase()) satisfies LowerText;
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
 
@@ -122,6 +124,8 @@ export const lowerText = ((s: string) => s.toLowerCase()) satisfies LowerText;
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
     expect(E.isRight(singleFileRes)).toBe(true);
@@ -181,6 +185,8 @@ export const runApp = ((cents: number) => priceCart(cents)) satisfies RunApp;
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
 
@@ -229,6 +235,8 @@ export const stepB = ((n: number) => (n > 0 ? stepA(n - 1) : 1)) satisfies StepB
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
 

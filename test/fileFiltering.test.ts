@@ -172,6 +172,8 @@ export function badMts(a: number, b: number) {
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
     expect(E.isLeft(result)).toBe(true);

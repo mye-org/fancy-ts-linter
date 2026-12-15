@@ -69,6 +69,8 @@ type RunCliBase = {
   readonly tsconfigPath: O.Option<string>;
   readonly includeGraph: boolean;
   readonly excludePatterns: ReadonlyArray<string>;
+  readonly allowedPureConstructors: ReadonlyArray<string>;
+  readonly allowedImmutableTypes: ReadonlyArray<string>;
 };
 
 const getHelpText = constant(
@@ -83,6 +85,8 @@ const getHelpText = constant(
     '  --min-pattern-occurrences <n>    Minimum files for cross-file pattern discovery (default: 3)',
     '  --min-dir-modules <n>            Minimum modules in a dir for junk-drawer analysis (default: 3)',
     '  --exclude <pattern>              Glob or substring path pattern to exclude (repeatable)',
+    '  --allow-pure-constructor <name>  Pure top-level constructor/combinator callee to allow (repeatable)',
+    '  --allow-immutable-type <name>    Immutable descriptor type name to allow at top level (repeatable)',
     '  --help                           Show this help message',
   ].join('\n'),
 );
@@ -142,6 +146,8 @@ const parseNodeArgs = (argv: ReadonlyArray<string>) =>
       'min-pattern-occurrences': { type: 'string' },
       'min-dir-modules': { type: 'string' },
       exclude: { type: 'string', multiple: true },
+      'allow-pure-constructor': { type: 'string', multiple: true },
+      'allow-immutable-type': { type: 'string', multiple: true },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -161,6 +167,8 @@ const toRunCli =
       minPatternOccurrences: O.some(opts.minPatternOccurrences),
       minDirModules: O.some(opts.minDirModules),
       excludePatterns: O.some(base.excludePatterns),
+      allowedPureConstructors: O.some(base.allowedPureConstructors),
+      allowedImmutableTypes: O.some(base.allowedImmutableTypes),
     },
   });
 
@@ -190,6 +198,8 @@ const buildRunCli = (parsed: RawParsedArgs): E.Either<string, ParsedCli> => {
     tsconfigPath: asOptionalString(values.tsconfig),
     includeGraph: values['include-graph'] === true,
     excludePatterns: asStringArray(values.exclude),
+    allowedPureConstructors: asStringArray(values['allow-pure-constructor']),
+    allowedImmutableTypes: asStringArray(values['allow-immutable-type']),
   };
 
   return E.map(toRunCli(base))(

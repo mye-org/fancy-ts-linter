@@ -139,6 +139,8 @@ export const entry = ((raw: string) =>
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
 
@@ -193,6 +195,8 @@ export const caller = ((n: number) => runMonolith(n) + extractedBranch(n)) satis
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
 
@@ -241,6 +245,8 @@ export const ${fnName.toLowerCase()} = ((raw: string) => sanitizeSlug(raw)) sati
         minPatternOccurrences: O.none,
         minDirModules: O.none,
         excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
       },
     });
 
@@ -251,5 +257,73 @@ export const ${fnName.toLowerCase()} = ((raw: string) => sanitizeSlug(raw)) sati
       (h) => h.category === 'trapped-common-helper',
     );
     expect(trapped.some((h) => h.symbols.includes('sanitizeSlug'))).toBe(true);
+  });
+
+  it('exempts tiny leaf modules re-exported by pure barrels or mixed facade barrels from over-fragmented-module', () => {
+    const projDir = path.join(tmpRoot, 'barrel-exemption-proj');
+    writeProjectFiles(projDir, {
+      'tsconfig.json': baseTsConfig,
+      'src/theme/getToken.ts': `
+export type GetToken = (k: string) => string;
+export const getToken = ((k: string) => k.trim()) satisfies GetToken;
+`,
+      'src/theme/formatVar.ts': `
+export type FormatVar = (k: string) => string;
+export const formatVar = ((k: string) => \`--\${k}\`) satisfies FormatVar;
+`,
+      // Pure barrel re-exporting tiny leaves
+      'src/theme/index.ts': `
+export { getToken, type GetToken } from './getToken.js';
+export { formatVar, type FormatVar } from './formatVar.js';
+`,
+      // Mixed facade barrel with a local binding + re-export
+      'src/facade/leafHelper.ts': `
+export type LeafHelper = (s: string) => string;
+export const leafHelper = ((s: string) => s.toUpperCase()) satisfies LeafHelper;
+`,
+      'src/facade/index.ts': `
+export { leafHelper, type LeafHelper } from './leafHelper.js';
+export type RunFacade = (s: string) => string;
+const prefix = (s: string) => \`x:\${s}\`;
+export const runFacade = ((s: string) => prefix(s)) satisfies RunFacade;
+`,
+      'src/app/consumer.ts': `
+import { getToken, formatVar } from '../theme/index.js';
+import { leafHelper, runFacade } from '../facade/index.js';
+export type Consume = (s: string) => string;
+export const consume = ((s: string) => runFacade(leafHelper(formatVar(getToken(s))))) satisfies Consume;
+`,
+    });
+
+    const res = analyzeFiles({
+      filePaths: [path.join(projDir, 'src')],
+      options: {
+        tsconfigPath: O.some(path.join(projDir, 'tsconfig.json')),
+        maxFlowSteps: 10,
+        format: 'json',
+        includeGraph: O.none,
+        minPatternOccurrences: O.none,
+        minDirModules: O.none,
+        excludePatterns: O.none,
+        allowedPureConstructors: O.none,
+        allowedImmutableTypes: O.none,
+      },
+    });
+
+    expect(E.isRight(res)).toBe(true);
+    if (E.isLeft(res)) return;
+
+    // Pure barrel passes Tier 1 with 0 errors
+    const barrelReport = res.right.files.find((f) => f.filePath.endsWith('theme/index.ts'));
+    expect(barrelReport?.passed).toBe(true);
+    expect(barrelReport?.errors).toEqual([]);
+
+    // Neither pure-barrel leaves nor mixed-facade leaves are flagged as over-fragmented-module
+    const fragHints = res.right.crossFileHints.filter(
+      (h) => h.category === 'over-fragmented-module',
+    );
+    expect(fragHints.some((h) => h.files[0] === 'theme/getToken.ts')).toBe(false);
+    expect(fragHints.some((h) => h.files[0] === 'theme/formatVar.ts')).toBe(false);
+    expect(fragHints.some((h) => h.files[0] === 'facade/leafHelper.ts')).toBe(false);
   });
 });

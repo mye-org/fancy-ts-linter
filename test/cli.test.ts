@@ -1,3 +1,6 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../src/cli.js';
 
@@ -47,5 +50,47 @@ describe('CLI runner & reporters', () => {
     const res = runCli(['node', 'cli']);
     expect(Number(res.exitCode)).toBe(2);
     expect(String(res.stderr)).toContain('No input files provided');
+  });
+
+  it('supports --allow-pure-constructor and --allow-immutable-type flags', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fancy-ts-linter-cli-opts-'));
+    const filePath = path.join(dir, 'slice.ts');
+    fs.writeFileSync(
+      filePath,
+      [
+        'export type SessionSlice = { readonly name: string };',
+        'const createSlice = (name: string): SessionSlice => ({ name });',
+        "export const sessionSlice = createSlice('session') satisfies SessionSlice;",
+      ].join('\n'),
+      'utf8',
+    );
+    try {
+      const failRes = runCli(['node', 'cli', filePath, '--format', 'json']);
+      expect(Number(failRes.exitCode)).toBe(1);
+
+      const ctorRes = runCli([
+        'node',
+        'cli',
+        filePath,
+        '--format',
+        'json',
+        '--allow-pure-constructor',
+        'createSlice',
+      ]);
+      expect(Number(ctorRes.exitCode)).toBe(0);
+
+      const typeRes = runCli([
+        'node',
+        'cli',
+        filePath,
+        '--format',
+        'json',
+        '--allow-immutable-type',
+        'SessionSlice',
+      ]);
+      expect(Number(typeRes.exitCode)).toBe(0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

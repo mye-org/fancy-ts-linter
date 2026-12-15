@@ -42,15 +42,20 @@ export type ExtractModuleIRInput = {
   readonly sourceFile: ts.SourceFile;
   readonly checker: ts.TypeChecker;
   readonly inspector: TypeInspector;
+  readonly allowedPureConstructors: ReadonlyArray<string>;
+  readonly allowedImmutableTypes: ReadonlyArray<string>;
 };
 
 export type ExtractModuleIR = (input: ExtractModuleIRInput) => ModuleIR;
 
 type ClassifyContext = {
   readonly sf: ts.SourceFile;
+  readonly checker: ts.TypeChecker;
   readonly inspector: TypeInspector;
   readonly isExported: boolean;
   readonly type: ts.Type;
+  readonly allowedPureConstructors: ReadonlyArray<string>;
+  readonly allowedImmutableTypes: ReadonlyArray<string>;
 };
 
 type BindingContext = {
@@ -58,6 +63,8 @@ type BindingContext = {
   readonly checker: ts.TypeChecker;
   readonly inspector: TypeInspector;
   readonly isExported: boolean;
+  readonly allowedPureConstructors: ReadonlyArray<string>;
+  readonly allowedImmutableTypes: ReadonlyArray<string>;
 };
 
 type EdgeContext = {
@@ -328,8 +335,134 @@ const classifyCallExpr =
         !inspector.isFlowCall(e),
     );
 
+const isAsConstExpr = (expr: ts.Expression): expr is ts.AsExpression =>
+  ts.isAsExpression(expr) &&
+  ts.isTypeReferenceNode(expr.type) &&
+  ts.isIdentifier(expr.type.typeName) &&
+  expr.type.typeName.text === 'const';
+
+const unwrapAsConstExpr = (inspector: TypeInspector) => (asExpr: ts.AsExpression) =>
+  inspector.unwrapSatisfiesAndParens(asExpr.expression);
+
+const unwrapAsConst = (inspector: TypeInspector) => (expr: ts.Expression): ts.Expression => {
+  const unwrapped = inspector.unwrapSatisfiesAndParens(expr);
+  return O.match(constant(unwrapped), unwrapAsConstExpr(inspector))(
+    O.fromPredicate(isAsConstExpr)(unwrapped),
+  );
+};
+
+const toIdentNameArray = (id: ts.Identifier): ReadonlyArray<string> => [id.text];
+
+const toPropAccessNames =
+  (fullText: string) =>
+  (pa: ts.PropertyAccessExpression): ReadonlyArray<string> => [fullText, pa.name.text];
+
+const getCalleeNames = (sf: ts.SourceFile) => (callee: ts.Expression): ReadonlyArray<string> => {
+  const fullText = callee.getText(sf).trim();
+  return O.match(
+    () =>
+      O.match(constant<ReadonlyArray<string>>([fullText]), toIdentNameArray)(
+        O.fromPredicate(ts.isIdentifier)(callee),
+      ),
+    toPropAccessNames(fullText),
+  )(O.fromPredicate(ts.isPropertyAccessExpression)(callee));
+};
+
+const isNameInList = (allowed: ReadonlyArray<string>) => (name: string) =>
+  RA.elem(S.Eq)(name)(allowed);
+
+const isAllowedPureConstructorCall =
+  ({
+    sf,
+    allowedPureConstructors,
+  }: {
+    readonly sf: ts.SourceFile;
+    readonly allowedPureConstructors: ReadonlyArray<string>;
+  }) =>
+  (expr: ts.Expression): boolean =>
+    (ts.isCallExpression(expr) || ts.isNewExpression(expr)) &&
+    RA.some(isNameInList(allowedPureConstructors))(getCalleeNames(sf)(expr.expression));
+
+type CapabilityMemberCheckCtx = {
+  readonly checker: ts.TypeChecker;
+  readonly inspector: TypeInspector;
+  readonly allowedImmutableTypes: ReadonlyArray<string>;
+};
+
+const isPrimaryCapabilityType =
+  ({ inspector, allowedImmutableTypes }: CapabilityMemberCheckCtx) =>
+  (t: ts.Type): boolean =>
+    inspector.isUnaryFunctionType(t) ||
+    inspector.isOpticType(t) ||
+    inspector.isTypeclassInstance(t) ||
+    inspector.isImmutableDescriptorType(allowedImmutableTypes)(t);
+
+const isPrimitiveLikeType = (t: ts.Type): boolean =>
+  (t.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike)) !== 0;
+
+const isValidCapabilityType =
+  (ctx: CapabilityMemberCheckCtx) => (t: ts.Type): boolean =>
+    isPrimaryCapabilityType(ctx)(t) || isPrimitiveLikeType(t);
+
+const getPropAssignType = (checker: ts.TypeChecker) => (pa: ts.PropertyAssignment) =>
+  checker.getTypeAtLocation(pa.initializer);
+
+const getShorthandPropType = (checker: ts.TypeChecker) => (sh: ts.ShorthandPropertyAssignment) =>
+  O.some(checker.getTypeAtLocation(sh.name));
+
+const getObjectPropType =
+  (checker: ts.TypeChecker) =>
+  (prop: ts.ObjectLiteralElementLike): O.Option<ts.Type> =>
+    O.match(
+      () => O.map(getPropAssignType(checker))(O.fromPredicate(ts.isPropertyAssignment)(prop)),
+      getShorthandPropType(checker),
+    )(O.fromPredicate(ts.isShorthandPropertyAssignment)(prop));
+
+const isValidCapabilityProp =
+  (ctx: CapabilityMemberCheckCtx) => (prop: ts.ObjectLiteralElementLike): boolean =>
+    O.exists(isValidCapabilityType(ctx))(getObjectPropType(ctx.checker)(prop));
+
+const isPrimaryCapabilityProp =
+  (ctx: CapabilityMemberCheckCtx) => (prop: ts.ObjectLiteralElementLike): boolean =>
+    O.exists(isPrimaryCapabilityType(ctx))(getObjectPropType(ctx.checker)(prop));
+
+const MAX_CAPABILITY_RECORD_MEMBERS = 12;
+
+const isCapabilityRecordExpr =
+  ({
+    checker,
+    inspector,
+    isExported,
+    allowedImmutableTypes,
+  }: {
+    readonly checker: ts.TypeChecker;
+    readonly inspector: TypeInspector;
+    readonly isExported: boolean;
+    readonly allowedImmutableTypes: ReadonlyArray<string>;
+  }) =>
+  (expr: ts.Expression): boolean => {
+    const inner = unwrapAsConst(inspector)(expr);
+    const memberCtx: CapabilityMemberCheckCtx = { checker, inspector, allowedImmutableTypes };
+    return (
+      isExported &&
+      ts.isObjectLiteralExpression(inner) &&
+      inner.properties.length >= 1 &&
+      inner.properties.length <= MAX_CAPABILITY_RECORD_MEMBERS &&
+      RA.every(isValidCapabilityProp(memberCtx))(inner.properties) &&
+      RA.some(isPrimaryCapabilityProp(memberCtx))(inner.properties)
+    );
+  };
+
 const classifyInitExpr =
-  ({ sf, inspector, isExported, type }: ClassifyContext) =>
+  ({
+    sf,
+    checker,
+    inspector,
+    isExported,
+    type,
+    allowedPureConstructors,
+    allowedImmutableTypes,
+  }: ClassifyContext) =>
   (initExpr: ts.Expression): NodeKind =>
     match(inspector.unwrapSatisfiesAndParens(initExpr))
       .when(isExportedFlowCall({ inspector, isExported }), constant<NodeKind>('exported-flow'))
@@ -345,19 +478,42 @@ const classifyInitExpr =
         isExportedUnaryIdentifier({ inspector, isExported, type }),
         constant<NodeKind>('leaf-fn'),
       )
+      .when(
+        isCapabilityRecordExpr({ checker, inspector, isExported, allowedImmutableTypes }),
+        constant<NodeKind>('capability-record'),
+      )
+      .when(
+        constant(inspector.isImmutableDescriptorType(allowedImmutableTypes)(type)),
+        constant<NodeKind>('immutable-descriptor'),
+      )
+      .when(
+        isAllowedPureConstructorCall({ sf, allowedPureConstructors }),
+        constant<NodeKind>('immutable-descriptor'),
+      )
       .when(ts.isCallExpression, classifyCallExpr({ inspector, type }))
       .otherwise(constant<NodeKind>('other'));
 
 const classifyBindingKind = ({
   sf,
+  checker,
   inspector,
   isExported,
   type,
+  allowedPureConstructors,
+  allowedImmutableTypes,
   initOpt,
 }: ClassifyContext & { readonly initOpt: O.Option<ts.Expression> }): NodeKind =>
   O.match(
     constant<NodeKind>('other'),
-    classifyInitExpr({ sf, inspector, isExported, type }),
+    classifyInitExpr({
+      sf,
+      checker,
+      inspector,
+      isExported,
+      type,
+      allowedPureConstructors,
+      allowedImmutableTypes,
+    }),
   )(initOpt);
 
 const isFlowCallExpr =
@@ -433,6 +589,8 @@ const buildIdentBinding =
     inspector,
     stmt,
     isExported,
+    allowedPureConstructors,
+    allowedImmutableTypes,
   }: BindingContext & { readonly stmt: ts.VariableStatement }) =>
   ({ decl, ident }: IdentDeclPair): ReadonlyArray<BindingInfo> => {
     const initOpt = liftNullable(decl.initializer);
@@ -444,7 +602,16 @@ const buildIdentBinding =
       {
         name: isoSymbolName.wrap(ident.text),
         visibility: getNodeVisibility(stmt),
-        kind: classifyBindingKind({ sf: sourceFile, inspector, isExported, type, initOpt }),
+        kind: classifyBindingKind({
+          sf: sourceFile,
+          checker,
+          inspector,
+          isExported,
+          type,
+          allowedPureConstructors,
+          allowedImmutableTypes,
+          initOpt,
+        }),
         annotation: toBindingAnnotation({ hasSatisfies, hasExplicitReturn }),
         signature: isoTypeSignature.wrap(inspector.formatType(type)),
         effects: inspector.detectEffects(type),
@@ -466,7 +633,13 @@ const buildBindingFromDecl =
     )(extractIdentDecl(decl));
 
 const statementToBindings =
-  ({ sourceFile, checker, inspector }: ExtractModuleIRInput) =>
+  ({
+    sourceFile,
+    checker,
+    inspector,
+    allowedPureConstructors,
+    allowedImmutableTypes,
+  }: ExtractModuleIRInput) =>
   (stmt: ts.VariableStatement): ReadonlyArray<BindingInfo> =>
     RA.chain(
       buildBindingFromDecl({
@@ -475,6 +648,8 @@ const statementToBindings =
         inspector,
         stmt,
         isExported: hasExportModifier(stmt),
+        allowedPureConstructors,
+        allowedImmutableTypes,
       }),
     )(stmt.declarationList.declarations);
 

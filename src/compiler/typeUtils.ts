@@ -105,7 +105,7 @@ const getEffectiveSymbol = (t: ts.Type): O.Option<ts.Symbol> =>
 
 const getTypeSymbolName = flow(getEffectiveSymbol, getSymbolNameOpt);
 
-const isUnarySig = (sig: ts.Signature) => sig.getParameters().length === 1;
+const isUnarySig = (sig: ts.Signature) => sig.getParameters().length <= 1;
 
 const isUnaryFunctionType = (checker: ts.TypeChecker) => (type: ts.Type): boolean =>
   RA.isNonEmpty(type.getCallSignatures()) &&
@@ -139,6 +139,35 @@ const matchesTypeclassSymbol = (sym: ts.Symbol) =>
 
 const isTypeclassInstance = (_checker: ts.TypeChecker) => (type: ts.Type): boolean =>
   O.exists(matchesTypeclassSymbol)(getEffectiveSymbol(type));
+
+const BUILTIN_IMMUTABLE_DESCRIPTOR_TYPES = [
+  'ReadonlySet',
+  'ReadonlyMap',
+  'Context',
+  'Codec',
+  'Decoder',
+  'Encoder',
+] as const;
+
+const matchesImmutableDescriptorSymbol =
+  (allowedImmutableTypes: ReadonlyArray<string>) => (sym: ts.Symbol) => {
+    const name = sym.getName();
+    return (
+      RA.elem(S.Eq)(name)(BUILTIN_IMMUTABLE_DESCRIPTOR_TYPES) ||
+      RA.elem(S.Eq)(name)(allowedImmutableTypes)
+    );
+  };
+
+const isImmutableDescriptorType =
+  (_checker: ts.TypeChecker) =>
+  (allowedImmutableTypes: ReadonlyArray<string>) =>
+  (type: ts.Type): boolean =>
+    O.exists(matchesImmutableDescriptorSymbol(allowedImmutableTypes))(
+      liftNullable(type.aliasSymbol),
+    ) ||
+    O.exists(matchesImmutableDescriptorSymbol(allowedImmutableTypes))(
+      liftNullable(type.getSymbol()),
+    );
 
 const isNewtypeAlias = (sym: ts.Symbol) =>
   sym.getName() === 'Newtype' && symbolFrom('newtype-ts')(sym);
@@ -331,6 +360,7 @@ const buildInspector = (checker: ts.TypeChecker) => ({
   isUnaryFunctionType: isUnaryFunctionType(checker),
   isOpticType: isOpticType(checker),
   isTypeclassInstance: isTypeclassInstance(checker),
+  isImmutableDescriptorType: isImmutableDescriptorType(checker),
   isNewtypeBrand: isNewtypeBrand(checker),
   isTsPatternMatch: isTsPatternMatchCall,
   hasNullablePart: hasNullablePart(checker),

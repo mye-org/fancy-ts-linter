@@ -181,6 +181,8 @@ export type ResolvedAnalyzeOptions = {
   readonly minPatternOccurrences: OccurrenceCount;
   readonly minDirModules: ModuleCount;
   readonly excludePatterns: ReadonlyArray<string>;
+  readonly allowedPureConstructors: ReadonlyArray<string>;
+  readonly allowedImmutableTypes: ReadonlyArray<string>;
 };
 
 export type BuildProjectAnalysisReportInput = {

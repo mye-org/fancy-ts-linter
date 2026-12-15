@@ -12,6 +12,8 @@ const defaultOpts: AnalyzeOptions = {
   minPatternOccurrences: O.none,
   minDirModules: O.none,
   excludePatterns: O.none,
+  allowedPureConstructors: O.none,
+  allowedImmutableTypes: O.none,
 };
 
 const analyzeOne = (relPath: string) => {

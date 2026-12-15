@@ -14,6 +14,8 @@ const defaultOpts: AnalyzeOptions = {
   minPatternOccurrences: O.none,
   minDirModules: O.none,
   excludePatterns: O.none,
+  allowedPureConstructors: O.none,
+  allowedImmutableTypes: O.none,
 };
 
 const analyzeOne = (relPath: string) => {
@@ -374,4 +376,175 @@ describe('no-nullable-types in type declarations', () => {
     expect(report.passed).toBe(true);
   });
 });
+
+const analyzeSnippetWithOptions = (
+  code: string,
+  overrides: Partial<AnalyzeOptions> = {},
+) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fancy-ts-linter-test-'));
+  const filePath = path.join(dir, 'sample.ts');
+  fs.writeFileSync(filePath, code, 'utf8');
+  try {
+    const res = analyzeFiles({
+      filePaths: [filePath],
+      options: { ...defaultOpts, tsconfigPath: O.none, ...overrides },
+    });
+    if (E.isLeft(res)) {
+      throw new Error(`Unexpected Left: ${res.left}`);
+    }
+    const report = res.right.files[0];
+    if (report === undefined) {
+      throw new Error('Expected 1 report');
+    }
+    return report;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+describe('Capability records, barrels, 0-arg factories, and pure derived top-level constants', () => {
+  it('allows cohesive single-export capability records with satisfies while rejecting raw data bags or satisfies unknown', () => {
+    const okReport = analyzeSnippet(`
+      export type DurationMs = number;
+      export type DurationsApi = {
+        readonly toSeconds: (ms: DurationMs) => number;
+        readonly toMs: (s: number) => DurationMs;
+        readonly zero: () => DurationMs;
+      };
+      const toSeconds = (ms: DurationMs) => ms / 1000;
+      const toMs = (s: number) => s * 1000;
+      const zero = () => 0;
+      export const Durations = { toSeconds, toMs, zero } as const satisfies DurationsApi;
+    `);
+    expect(okReport.errors).toEqual([]);
+    expect(okReport.passed).toBe(true);
+
+    const unknownReport = analyzeSnippet(`
+      const toSeconds = (ms: number) => ms / 1000;
+      export const Durations = { toSeconds } as const satisfies unknown;
+    `);
+    expect(unknownReport.passed).toBe(false);
+    expect(unknownReport.errors.some((e) => String(e.ruleId) === 'export-requires-satisfies')).toBe(
+      true,
+    );
+
+    const rawBagReport = analyzeSnippet(`
+      export type RawBag = { readonly a: number; readonly b: string };
+      export const rawBag = { a: 1, b: 'x' } as const satisfies RawBag;
+    `);
+    expect(rawBagReport.passed).toBe(false);
+    expect(rawBagReport.errors.some((e) => String(e.ruleId) === 'single-exported-function')).toBe(
+      true,
+    );
+  });
+
+  it('exempts pure barrel re-export files from single-exported-function', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fancy-ts-linter-barrel-'));
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'a.ts'),
+        'export type A = (n: number) => number;\nexport const a = ((n: number) => n + 1) satisfies A;\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(dir, 'b.ts'),
+        'export type B = (n: number) => number;\nexport const b = ((n: number) => n * 2) satisfies B;\n',
+        'utf8',
+      );
+      const barrelPath = path.join(dir, 'index.ts');
+      fs.writeFileSync(
+        barrelPath,
+        "export { a, type A } from './a.js';\nexport { b, type B } from './b.js';\n",
+        'utf8',
+      );
+      const res = analyzeFiles({
+        filePaths: [barrelPath],
+        options: { ...defaultOpts, tsconfigPath: O.none },
+      });
+      expect(E.isRight(res)).toBe(true);
+      if (E.isLeft(res)) return;
+      expect(res.right.files[0]?.errors).toEqual([]);
+      expect(res.right.files[0]?.passed).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('allows 0-arg pure factories/hooks while still flagging multi-arg functions and non-thunk inline lambdas', () => {
+    const okReport = analyzeSnippet(`
+      export type Tokens = { readonly bg: string; readonly fg: string };
+      export type GetDefaultTokens = () => Tokens;
+      const BASE = { bg: '#fff', fg: '#000' } as const;
+      const buildTokens = () => BASE;
+      export const getDefaultTokens = buildTokens satisfies GetDefaultTokens;
+    `);
+    expect(okReport.errors).toEqual([]);
+    expect(okReport.passed).toBe(true);
+
+    const multiArgReport = analyzeSnippet(`
+      export type Add = (a: number, b: number) => number;
+      export const add = ((a: number, b: number) => a + b) satisfies Add;
+    `);
+    expect(multiArgReport.passed).toBe(false);
+    expect(multiArgReport.errors.some((e) => String(e.ruleId) === 'unary-arity-only')).toBe(true);
+
+    const inlineZeroArgReport = analyzeSnippet(`
+      export type Run = (f: () => number) => number;
+      const invoke = (fn: () => number) => fn();
+      export const run = ((f: () => number) => invoke(() => f() + 1)) satisfies Run;
+    `);
+    expect(inlineZeroArgReport.passed).toBe(false);
+    expect(inlineZeroArgReport.errors.some((e) => String(e.ruleId) === 'no-inline-lambda')).toBe(
+      true,
+    );
+  });
+
+  it('allows pure derived top-level constants and direct export of immutable descriptors', () => {
+    const derivedReport = analyzeSnippet(`
+      export type IsKnownKey = (k: string) => boolean;
+      const BASE = Object.freeze({ a: 1, b: 2 } as const);
+      const EXTENDED = { ...BASE, c: 3 } as const;
+      const KEYS = Object.keys(EXTENDED);
+      const KEY_SET: ReadonlySet<string> = new Set(KEYS);
+      export const isKnownKey = ((k: string) => KEY_SET.has(k)) satisfies IsKnownKey;
+    `);
+    expect(derivedReport.errors).toEqual([]);
+    expect(derivedReport.passed).toBe(true);
+
+    const directDescriptorReport = analyzeSnippet(`
+      export type Codec<A> = { readonly decode: (raw: unknown) => A; readonly encode: (a: A) => unknown };
+      const makeCodec = <A>(decode: (raw: unknown) => A) => (encode: (a: A) => unknown): Codec<A> => ({
+        decode,
+        encode,
+      });
+      const fromString = (s: string) => s;
+      export const stringCodec = makeCodec(String)(fromString) satisfies Codec<string>;
+    `);
+    expect(directDescriptorReport.errors).toEqual([]);
+    expect(directDescriptorReport.passed).toBe(true);
+
+    const configuredConstructorReport = analyzeSnippetWithOptions(
+      `
+      export type ThemeSlice = { readonly name: string };
+      const createSlice = (name: string): ThemeSlice => ({ name });
+      export const currentSessionSlice = createSlice('session') satisfies ThemeSlice;
+    `,
+      { allowedPureConstructors: O.some(['createSlice']) },
+    );
+    expect(configuredConstructorReport.errors).toEqual([]);
+    expect(configuredConstructorReport.passed).toBe(true);
+
+    const configuredTypeReport = analyzeSnippetWithOptions(
+      `
+      export type MyRegistry = { readonly id: string };
+      const makeRegistry = (id: string): MyRegistry => ({ id });
+      export const themeRegistry = makeRegistry('default') satisfies MyRegistry;
+    `,
+      { allowedImmutableTypes: O.some(['MyRegistry']) },
+    );
+    expect(configuredTypeReport.errors).toEqual([]);
+    expect(configuredTypeReport.passed).toBe(true);
+  });
+});
+
 
