@@ -45,13 +45,16 @@ import {
   buildAnalysisReport,
   type AnalysisReport,
   type AnalyzeOptions,
+  type AppliedSuppression,
   type ErrorCount,
   type HintCount,
   type ModuleIR,
   type RuleContext,
+  type SuppressionCount,
   type TypeInspector,
 } from './model/report.js';
 import { runAllRules } from './rules/index.js';
+import { applySuppressions } from './rules/suppressions.js';
 import { checkTestHygieneRules } from './rules/testHygieneRules.js';
 
 export type {
@@ -59,6 +62,7 @@ export type {
   AnalysisReport,
   AnalysisSummary,
   AnalyzeOptions,
+  AppliedSuppression,
   BindingInfo,
   DiagnosticError,
   ErrorCategory,
@@ -71,6 +75,7 @@ export type {
   OutputFormat,
   RuleContext,
   SourceLocation,
+  SuppressionCount,
   TypeDeclInfo,
   TypeFlowEdge,
   TypeFlowGraph,
@@ -178,19 +183,19 @@ const analyzeSourceFile = ({
     tscErrors: loaded.getTscErrors(sf),
   };
   const isTest = isUnitTestFile(sf.fileName);
-  const errors = B.match(
-    () => runAllRules(ctx),
-    () => checkTestHygieneRules(ctx),
-  )(isTest);
-  const hints = B.match(
-    () => runAllHints(ctx),
-    () => detectTestQualityHints(ctx),
-  )(isTest);
+  const rawErrors = isTest ? checkTestHygieneRules(ctx) : runAllRules(ctx);
+  const { activeErrors, suppressions } = applySuppressions({
+    sourceFile: sf,
+    inspector,
+    errors: rawErrors,
+  });
+  const hints = isTest ? detectTestQualityHints(ctx) : runAllHints(ctx);
   return {
     abs: path.resolve(sf.fileName),
     report: buildAnalysisReport({
       filePath: sf.fileName,
-      errors,
+      errors: activeErrors,
+      suppressions,
       hints,
       ir,
     }),
@@ -208,12 +213,15 @@ const resolveSourceFile =
 
 const isoErrorCount = iso<ErrorCount>();
 const isoHintCount = iso<HintCount>();
+const isoSuppressionCount = iso<SuppressionCount>();
 
 const getEntryReport = (entry: AnalyzedSourceEntry) => entry.report;
 const toIrMapEntry = (entry: AnalyzedSourceEntry) =>
   [entry.abs, entry.ir] as const;
 const isReportPassed = (r: AnalysisReport) => r.passed;
 const getReportErrorCount = (r: AnalysisReport) => isoErrorCount.unwrap(r.summary.errorCount);
+const getReportSuppressionCount = (r: AnalysisReport) =>
+  isoSuppressionCount.unwrap(r.summary.suppressionCount);
 const getReportHintCount = (r: AnalysisReport) => isoHintCount.unwrap(r.summary.hintCount);
 const getRelativePath = (m: ResolvedModuleData) => isoRelativePath.unwrap(m.relativePath);
 
@@ -257,12 +265,16 @@ const buildReportFromEntries =
     const passedFiles = RA.filter(isReportPassed)(fileReports).length;
     const failedFiles = fileReports.length - passedFiles;
     const totalErrors = M.concatAll(N.MonoidSum)(RA.map(getReportErrorCount)(fileReports));
+    const totalSuppressions = M.concatAll(N.MonoidSum)(
+      RA.map(getReportSuppressionCount)(fileReports),
+    );
     const totalFileHints = M.concatAll(N.MonoidSum)(RA.map(getReportHintCount)(fileReports));
     const summary: ProjectAnalysisSummary = {
       totalFiles: isoFileCount.wrap(fileReports.length),
       passedFiles: isoFileCount.wrap(passedFiles),
       failedFiles: isoFileCount.wrap(failedFiles),
       totalErrors: isoErrorCount.wrap(totalErrors),
+      totalSuppressions: isoSuppressionCount.wrap(totalSuppressions),
       totalFileHints: isoHintCount.wrap(totalFileHints),
       totalCrossFileHints: isoHintCount.wrap(crossFileHints.length),
     };

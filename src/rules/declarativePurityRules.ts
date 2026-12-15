@@ -1,5 +1,5 @@
 import * as B from 'fp-ts/lib/boolean.js';
-import { flow } from 'fp-ts/lib/function.js';
+import { flow, identity } from 'fp-ts/lib/function.js';
 import * as O from 'fp-ts/lib/Option.js';
 import { fromNullable as liftNullable } from 'fp-ts/lib/Option.js';
 import * as RA from 'fp-ts/lib/ReadonlyArray.js';
@@ -7,6 +7,7 @@ import * as S from 'fp-ts/lib/string.js';
 import * as ts from 'typescript';
 import { iso } from 'newtype-ts';
 import { match } from 'ts-pattern';
+import { collectAstNodes } from '../compiler/collectAstNodes.js';
 import type { DiagnosticError, RuleContext, DiagnosticMessage, FixGuidance, RuleId } from '../model/report.js';
 
 const isoRuleId = iso<RuleId>();
@@ -45,27 +46,65 @@ const isConstVarStmt = (stmt: ts.Statement) =>
 const isNonEmptyReturnStmt = (stmt: ts.Statement) =>
   ts.isReturnStatement(stmt) && stmt.expression !== undefined;
 
-const isPureConstBindingBlock = (block: ts.Block) =>
-  O.exists(RA.every(isConstVarStmt))(RA.init(block.statements)) &&
-  O.exists(isNonEmptyReturnStmt)(RA.last(block.statements));
+const collectElementIdents = (el: ts.ArrayBindingElement | ts.BindingElement): ReadonlyArray<string> =>
+  ts.isBindingElement(el) ? collectBindingIdents(el.name) : RA.empty;
 
-const isDisallowedBlockBodyFn = (n: ts.Node) =>
+const collectBindingIdents = (name: ts.BindingName): ReadonlyArray<string> =>
+  ts.isIdentifier(name) ? [name.text] : RA.chain(collectElementIdents)(name.elements);
+
+const getDeclBindingNames = (decl: ts.VariableDeclaration) => collectBindingIdents(decl.name);
+
+const isIdentText = (name: string) => (n: ts.Node) => ts.isIdentifier(n) && n.text === name;
+
+const stmtReferencesName = (sf: ts.SourceFile) => (name: string) => (stmt: ts.Statement) =>
+  RA.some(isIdentText(name))(collectAstNodes({ sf, root: stmt }));
+
+const isNameUsedInLaterStmts =
+  ({ sf, laterStmts }: { readonly sf: ts.SourceFile; readonly laterStmts: ReadonlyArray<ts.Statement> }) =>
+  (name: string) =>
+    RA.some(stmtReferencesName(sf)(name))(laterStmts);
+
+const isConstStmtUsedAtIndex =
+  ({ sf, stmts }: { readonly sf: ts.SourceFile; readonly stmts: ReadonlyArray<ts.Statement> }) =>
+  (idx: number) => {
+    const stmt = stmts[idx];
+    const laterStmts = stmts.slice(idx + 1);
+    return stmt !== undefined && ts.isVariableStatement(stmt)
+      ? RA.every(isNameUsedInLaterStmts({ sf, laterStmts }))(
+          RA.chain(getDeclBindingNames)(stmt.declarationList.declarations),
+        )
+      : true;
+  };
+
+const allBlockConstsUsed =
+  (sf: ts.SourceFile) =>
+  (stmts: ReadonlyArray<ts.Statement>): boolean =>
+    RA.every(isConstStmtUsedAtIndex({ sf, stmts }))(
+      RA.makeBy(Math.max(0, stmts.length - 1), identity),
+    );
+
+const isPureConstBindingBlock = (sf: ts.SourceFile) => (block: ts.Block) =>
+  O.exists(RA.every(isConstVarStmt))(RA.init(block.statements)) &&
+  O.exists(isNonEmptyReturnStmt)(RA.last(block.statements)) &&
+  allBlockConstsUsed(sf)(block.statements);
+
+const isDisallowedBlockBodyFn = (sf: ts.SourceFile) => (n: ts.Node) =>
   (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) &&
   ts.isBlock(n.body) &&
-  !isPureConstBindingBlock(n.body);
+  !isPureConstBindingBlock(sf)(n.body);
 
 const toNoBlockBodyError = (ctx: RuleContext) => (n: ts.Node) =>
   makePurityError(ctx)({
     ruleId: 'no-block-body',
     node: n,
     message:
-      'Imperative function block body `{ ... }` is forbidden; only expression bodies or pure `const`-binding blocks ending in a single `return <expr>;` are allowed.',
+      'Imperative function block body `{ ... }` is forbidden; only expression bodies or pure `const`-binding blocks where every `const` is used before `return <expr>;` are allowed.',
     fixGuidance:
-      'Identify the distinct domain steps inside this block and decompose them into named unary helpers composed with `flow(...)` (or a single pure expression / `const`-binding block ending in `return <expr>;`).',
+      'Identify the distinct domain steps inside this block and decompose them into named unary helpers composed with `flow(...)` (or a single pure expression / `const`-binding block ending in `return <expr>;`). Do NOT smuggle side effects into unused `const _ = ...` bindings.',
   });
 
 const checkNoBlockBody = (ctx: RuleContext) =>
-  flow(RA.filter(isDisallowedBlockBodyFn), RA.map(toNoBlockBodyError(ctx)));
+  flow(RA.filter(isDisallowedBlockBodyFn(ctx.sourceFile)), RA.map(toNoBlockBodyError(ctx)));
 
 const isAssignmentBinary = (n: ts.Node) =>
   ts.isBinaryExpression(n) &&

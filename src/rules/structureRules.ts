@@ -120,14 +120,9 @@ const isPureBarrelFile = (statements: ReadonlyArray<ts.Statement>) =>
 const checkSingleExportCount = (ctx: RuleContext) => {
   const statements = sourceFileStatementsLens.get(ctx);
   const runtimeExports = RA.filter(isRuntimeExportStatement)(statements);
-  return B.match(
-    () =>
-      B.match(
-        () => handleInvalidExportCount({ ctx, runtimeExports }),
-        constant(RA.empty),
-      )(runtimeExports.length === 1),
-    constant(RA.empty),
-  )(isPureBarrelFile(statements));
+  return isPureBarrelFile(statements) || runtimeExports.length === 1
+    ? RA.empty
+    : handleInvalidExportCount({ ctx, runtimeExports });
 };
 
 const isFunctionExportKind = (kind: BindingInfo['kind']) =>
@@ -165,7 +160,28 @@ const unwrapParens = (expr: ts.Expression) =>
 const getSatisfiesNode = (b: BindingInfo) =>
   O.chain(flow(unwrapParens, O.fromPredicate(ts.isSatisfiesExpression)))(b.initializer);
 
-const hasCallSignature = (t: ts.Type) => RA.isNonEmpty(t.getCallSignatures());
+const isOpaqueParamOrReturn = (t: ts.Type) =>
+  (t.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any | ts.TypeFlags.Never)) !== 0;
+
+const isRestParamSymbol = (param: ts.Symbol) =>
+  param.valueDeclaration !== undefined &&
+  ts.isParameter(param.valueDeclaration) &&
+  param.valueDeclaration.dotDotDotToken !== undefined;
+
+const isCatchAllCallSignature = (sig: ts.Signature) => {
+  const params = sig.getParameters();
+  const ret = sig.getReturnType();
+  return (
+    params.length === 1 &&
+    O.exists(isRestParamSymbol)(RA.head(params)) &&
+    isOpaqueParamOrReturn(ret)
+  );
+};
+
+const hasConcreteCallSignature = (t: ts.Type) => {
+  const sigs = t.getCallSignatures();
+  return RA.isNonEmpty(sigs) && !RA.every(isCatchAllCallSignature)(sigs);
+};
 
 const isTopOrOpaqueType = (t: ts.Type) =>
   (t.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any | ts.TypeFlags.NonPrimitive)) !== 0;
@@ -174,14 +190,12 @@ const satisfiesSpecifiesValidType =
   ({ ctx, kind }: { readonly ctx: RuleContext; readonly kind: BindingInfo['kind'] }) =>
   (node: ts.SatisfiesExpression) => {
     const t = ctx.checker.getTypeFromTypeNode(node.type);
-    return B.match(
-      () =>
-        B.match(
-          () => !isTopOrOpaqueType(t),
-          () => !isTopOrOpaqueType(t) && RA.isNonEmpty(t.getProperties()),
-        )(kind === 'capability-record'),
-      () => hasCallSignature(t),
-    )(isFunctionExportKind(kind));
+    const nonHollow = !ts.isTypeQueryNode(node.type);
+    const validNonFn =
+      kind === 'capability-record'
+        ? !isTopOrOpaqueType(t) && RA.isNonEmpty(t.getProperties())
+        : !isTopOrOpaqueType(t);
+    return nonHollow && (isFunctionExportKind(kind) ? hasConcreteCallSignature(t) : validNonFn);
   };
 
 const hasBindingSatisfies = (b: BindingInfo) =>
@@ -198,8 +212,8 @@ const checkBindingSatisfies = (ctx: RuleContext) => (b: BindingInfo) =>
         ruleId: 'export-requires-satisfies',
         category: 'export-satisfies',
         node: b.declaration,
-        message: `Exported binding \`${b.name}\` must use the \`satisfies\` keyword to specify its contract type.`,
-        fixGuidance: `Name the exported domain contract as a type alias and pin it with \`satisfies <DomainType>\` (inferred signature: \`${b.signature}\`).`,
+        message: `Exported binding \`${b.name}\` must use the \`satisfies\` keyword to specify its concrete contract type.`,
+        fixGuidance: `Name the exported domain contract as a type alias and pin it with \`satisfies <DomainType>\` (inferred signature: \`${b.signature}\`). Do NOT use \`satisfies typeof ...\` or catch-all types like \`Function\` / \`(...args: never[]) => unknown\`.`,
       }),
     ],
     constant(RA.empty),

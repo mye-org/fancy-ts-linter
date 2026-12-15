@@ -21,7 +21,9 @@ export async function processOrder(input: OrderInput, flag: boolean): Promise<nu
   arr.push(3);
   const updated = { ...input, nested: { ...input.nested, tag: casted } };
   const eta = (n: number) => helperExtra(n);
-  const piped = pipe(total, eta);
+  const etaPipe = (n: number) => pipe(n, helperExtra);
+  const addPair = (a: number, b: number) => a + b;
+  const piped = addPair(etaPipe(total), eta(1));
   const nestedFlow = flow(helperExtra, flow(helperExtra, helperExtra));
-  return total > 0 ? nestedFlow(piped) : 0;
+  return total > 0 ? (flag ? nestedFlow(piped) : 1) : 0;
 }

@@ -88,11 +88,39 @@ const makeNonNullError = (ctx: RuleContext) => (n: ts.NonNullExpression) =>
       'Ask why this value might be absent in the domain: refine the upstream type or discriminated union so the invariant holds by construction, or lift external nullables at the boundary with `O.fromNullable`.',
   });
 
+const isTrueLiteralExpr = (expr: ts.Expression): boolean => {
+  const unwrapped = ts.isParenthesizedExpression(expr) ? expr.expression : expr;
+  return unwrapped.kind === ts.SyntaxKind.TrueKeyword;
+};
+
+const isReturnTrueStmt = (s: ts.Statement) =>
+  ts.isReturnStatement(s) && s.expression !== undefined && isTrueLiteralExpr(s.expression);
+
+const isReturnTrueBlock = (body: ts.Block) =>
+  body.statements.length === 1 && O.exists(isReturnTrueStmt)(RA.head(body.statements));
+
+const isFakeTypeGuardFn = (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression =>
+  (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) &&
+  n.type !== undefined &&
+  ts.isTypePredicateNode(n.type) &&
+  (ts.isBlock(n.body) ? isReturnTrueBlock(n.body) : isTrueLiteralExpr(n.body));
+
+const makeFakeTypeGuardError = (ctx: RuleContext) => (n: ts.ArrowFunction | ts.FunctionExpression) =>
+  makeSafetyError(ctx)({
+    ruleId: 'no-type-holes',
+    category: 'type-safety',
+    node: n,
+    message: 'Fake type guard unconditionally returning `true` is forbidden.',
+    fixGuidance:
+      'A user-defined type predicate must actually validate runtime invariants (via `typeof`, property checks, `ts-pattern`, or a decoder)—do NOT use `(x): x is T => true` to bypass type safety.',
+  });
+
 const checkTypeHoles = (ctx: RuleContext) => (nodes: ReadonlyArray<ts.Node>) => [
   ...flow(RA.filter(isAnyTypeNode), RA.map(makeAnyError(ctx)))(nodes),
   ...flow(RA.filter(isForbiddenAs), RA.map(makeAsError(ctx)))(nodes),
   ...flow(RA.filter(ts.isTypeAssertionExpression), RA.map(makeAngleError(ctx)))(nodes),
   ...flow(RA.filter(ts.isNonNullExpression), RA.map(makeNonNullError(ctx)))(nodes),
+  ...flow(RA.filter(isFakeTypeGuardFn), RA.map(makeFakeTypeGuardError(ctx)))(nodes),
 ];
 
 const getParentOpt = (node: ts.Node) => O.fromNullable(node.parent);
@@ -106,11 +134,23 @@ const ancestorsOf = (node: ts.Node) => RA.unfold(node, nextParent);
 const isInsideBoundaryLift = (ctx: RuleContext) =>
   flow(ancestorsOf, RA.some(boundaryLiftLens.get(ctx)));
 
+const isBoundaryLiftArrow = (ctx: RuleContext) => (init: ts.Expression) => {
+  const unwrapped = ctx.inspector.unwrapSatisfiesAndParens(init);
+  return (
+    ts.isArrowFunction(unwrapped) &&
+    !ts.isBlock(unwrapped.body) &&
+    boundaryLiftLens.get(ctx)(ctx.inspector.unwrapSatisfiesAndParens(unwrapped.body))
+  );
+};
+
+const isBoundaryInit = (ctx: RuleContext) => (init: ts.Expression) =>
+  boundaryLiftLens.get(ctx)(init) || isBoundaryLiftArrow(ctx)(init);
+
 const isBoundaryBinding = (ctx: RuleContext) => (b: BindingInfo) =>
-  O.exists(boundaryLiftLens.get(ctx))(b.initializer);
+  O.exists(isBoundaryInit(ctx))(b.initializer);
 
 const isAnyBoundaryInit = (ctx: RuleContext) => (init: ts.Expression) =>
-  boundaryLiftLens.get(ctx)(init) || isInsideBoundaryLift(ctx)(init);
+  isBoundaryInit(ctx)(init) || isInsideBoundaryLift(ctx)(init);
 
 const isAnyBoundaryBinding = (ctx: RuleContext) => (b: BindingInfo) =>
   O.exists(isAnyBoundaryInit(ctx))(b.initializer);
@@ -155,14 +195,11 @@ const makeNullableBindingError = (ctx: RuleContext) => (b: BindingInfo) =>
     node: b.declaration,
     message: `Binding \`${b.name}\` uses \`null\` or \`undefined\` in its signature.`,
     fixGuidance:
-      'Consider what domain concept or distinct state `null`/`undefined` represents here: model distinct domain states with a discriminated union, or use `O.Option<T>` (lifted via `O.fromNullable` at external boundaries) when absence carries no separate domain meaning.',
+      'Consider what domain concept or distinct state `null`/`undefined` represents here: model distinct domain states with a discriminated union, or use `O.Option<T>` (lifted via `O.fromNullable` at external boundaries) when absence carries no separate domain meaning. Do NOT replace absence with sentinel values like `""` or `-1`.',
   });
 
 const checkNullableBinding = (ctx: RuleContext) => (b: BindingInfo) =>
-  B.match(
-    (): ReadonlyArray<DiagnosticError> => [],
-    () => [makeNullableBindingError(ctx)(b)],
-  )(shouldFlagNullableBinding(ctx)(b));
+  shouldFlagNullableBinding(ctx)(b) ? [makeNullableBindingError(ctx)(b)] : [];
 
 const checkNullableBindings = (ctx: RuleContext) =>
   RA.chain(checkNullableBinding(ctx))(irBindingsLens.get(ctx));
@@ -175,6 +212,8 @@ const getFieldName = (f: TypeDeclInfo['fields'][number]) => f.name;
 const isNullLiteralTypeNode = (n: ts.Node) =>
   ts.isLiteralTypeNode(n) && n.literal.kind === ts.SyntaxKind.NullKeyword;
 
+const isUndefinedTypeNode = (n: ts.Node) => n.kind === ts.SyntaxKind.UndefinedKeyword;
+
 const isPromiseTypeRef = (n: ts.Node) =>
   ts.isTypeReferenceNode(n) &&
   ts.isIdentifier(n.typeName) &&
@@ -185,47 +224,80 @@ const isInsidePromiseType = flow(ancestorsOf, RA.some(isPromiseTypeRef));
 const isDisallowedNullTypeNode = (n: ts.Node) =>
   isNullLiteralTypeNode(n) && !isInsidePromiseType(n);
 
+const isDisallowedUndefinedTypeNode = (n: ts.Node) =>
+  isUndefinedTypeNode(n) && !isInsidePromiseType(n);
+
 const hasDisallowedNullInDecl = (ctx: RuleContext) => (td: TypeDeclInfo) =>
   RA.some(isDisallowedNullTypeNode)(collectAstNodes({ sf: ctx.sourceFile, root: td.node }));
+
+const hasDisallowedUndefinedInDecl = (ctx: RuleContext) => (td: TypeDeclInfo) =>
+  RA.some(isDisallowedUndefinedTypeNode)(collectAstNodes({ sf: ctx.sourceFile, root: td.node }));
 
 type NullableTypeDeclErrorInput = {
   readonly td: TypeDeclInfo;
   readonly nullableFields: ReadonlyArray<TypeDeclInfo['fields'][number]>;
   readonly hasNull: boolean;
+  readonly hasUndefined: boolean;
 };
+
+const formatNullFieldsMessage = (td: TypeDeclInfo) => (fieldNames: string) =>
+  fieldNames.length > 0
+    ? `Type \`${td.name}\` must not use \`null\` (found in field(s): ${fieldNames}).`
+    : `Type \`${td.name}\` must not use \`null\` in its type declaration.`;
+
+const formatUndefinedFallbackMessage = ({
+  td,
+  hasUndefined,
+}: {
+  readonly td: TypeDeclInfo;
+  readonly hasUndefined: boolean;
+}) =>
+  hasUndefined
+    ? `Type \`${td.name}\` must not use \`undefined\` in its type declaration.`
+    : `Type \`${td.name}\` has nullable/optional fields.`;
+
+const formatUndefinedOrFieldsMessage = ({
+  td,
+  fieldNames,
+  hasUndefined,
+}: {
+  readonly td: TypeDeclInfo;
+  readonly fieldNames: string;
+  readonly hasUndefined: boolean;
+}) =>
+  fieldNames.length > 0
+    ? `Type \`${td.name}\` has nullable/optional field(s): ${fieldNames}.`
+    : formatUndefinedFallbackMessage({ td, hasUndefined });
 
 const formatNullableTypeDeclMessage = ({
   td,
   nullableFields,
   hasNull,
-}: NullableTypeDeclErrorInput) =>
-  B.match(
-    () =>
-      `Type \`${td.name}\` has nullable/optional field(s): ${RA.map(getFieldName)(nullableFields).join(', ')}.`,
-    () =>
-      B.match(
-        () => `Type \`${td.name}\` must not use \`null\` in its type declaration.`,
-        () =>
-          `Type \`${td.name}\` must not use \`null\` (found in field(s): ${RA.map(getFieldName)(nullableFields).join(', ')}).`,
-      )(RA.isNonEmpty(nullableFields)),
-  )(hasNull);
+  hasUndefined,
+}: NullableTypeDeclErrorInput) => {
+  const fieldNames = RA.map(getFieldName)(nullableFields).join(', ');
+  return hasNull
+    ? formatNullFieldsMessage(td)(fieldNames)
+    : formatUndefinedOrFieldsMessage({ td, fieldNames, hasUndefined });
+};
+
+const formatNullFieldsGuidance = (td: TypeDeclInfo) => (fieldNames: string) =>
+  fieldNames.length > 0
+    ? `Use a discriminated union instead of \`null\` in \`${td.name}\`: consider what domain concept or distinct domain state the absence of ${fieldNames} represents, and name each variant after that domain concept so each state carries only its valid fields. Do NOT substitute sentinel values like \`""\` or \`-1\`.`
+    : `Use a discriminated union instead of \`null\` in \`${td.name}\`: consider whether there is a missing domain concept behind the \`null\` case, and model the distinct domain states as explicitly named variants.`;
 
 const formatNullableTypeDeclGuidance = ({
   td,
   nullableFields,
   hasNull,
-}: NullableTypeDeclErrorInput) =>
-  B.match(
-    () =>
-      `Use a discriminated union instead of nullable/optional fields in \`${td.name}\`: consider whether a missing domain concept explains why ${RA.map(getFieldName)(nullableFields).join(', ')} can be absent, and model those domain states as named variants (or use \`O.Option<T>\` only when absence carries no distinct domain meaning).`,
-    () =>
-      B.match(
-        () =>
-          `Use a discriminated union instead of \`null\` in \`${td.name}\`: consider whether there is a missing domain concept behind the \`null\` case, and model the distinct domain states as explicitly named variants.`,
-        () =>
-          `Use a discriminated union instead of \`null\` in \`${td.name}\`: consider what domain concept or distinct domain state the absence of ${RA.map(getFieldName)(nullableFields).join(', ')} represents, and name each variant after that domain concept so each state carries only its valid fields.`,
-      )(RA.isNonEmpty(nullableFields)),
-  )(hasNull);
+}: NullableTypeDeclErrorInput) => {
+  const fieldNames = RA.map(getFieldName)(nullableFields).join(', ');
+  const fallbackGuidance =
+    fieldNames.length > 0
+      ? `Use a discriminated union instead of nullable/optional fields in \`${td.name}\`: consider whether a missing domain concept explains why ${fieldNames} can be absent, and model those domain states as named variants (or use \`O.Option<T>\` only when absence carries no distinct domain meaning). Do NOT substitute sentinel values like \`""\` or \`-1\`.`
+      : `Use a discriminated union or \`O.Option<T>\` instead of \`undefined\` in \`${td.name}\`. Do NOT substitute sentinel values like \`""\` or \`-1\`.`;
+  return hasNull ? formatNullFieldsGuidance(td)(fieldNames) : fallbackGuidance;
+};
 
 const makeNullableTypeDeclError =
   (ctx: RuleContext) =>
@@ -241,10 +313,10 @@ const makeNullableTypeDeclError =
 const checkNullableTypeDecl = (ctx: RuleContext) => (td: TypeDeclInfo) => {
   const nullableFields = RA.filter(isNullableOrOptionalField)(td.fields);
   const hasNull = hasDisallowedNullInDecl(ctx)(td);
-  return B.match(
-    (): ReadonlyArray<DiagnosticError> => [],
-    () => [makeNullableTypeDeclError(ctx)({ td, nullableFields, hasNull })],
-  )(hasNull || RA.isNonEmpty(nullableFields));
+  const hasUndefined = hasDisallowedUndefinedInDecl(ctx)(td);
+  return hasNull || hasUndefined || RA.isNonEmpty(nullableFields)
+    ? [makeNullableTypeDeclError(ctx)({ td, nullableFields, hasNull, hasUndefined })]
+    : [];
 };
 
 const checkNullableTypeDecls = (ctx: RuleContext) =>

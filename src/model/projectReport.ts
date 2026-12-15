@@ -9,6 +9,7 @@ import type {
   HintId,
   HintPriority,
   ModuleIR,
+  SuppressionCount,
 } from './report.js';
 
 export type RelativePath = Newtype<{ readonly RelativePath: unique symbol }, string>;
@@ -123,6 +124,7 @@ export type ProjectAnalysisSummary = {
   readonly passedFiles: FileCount;
   readonly failedFiles: FileCount;
   readonly totalErrors: ErrorCount;
+  readonly totalSuppressions: SuppressionCount;
   readonly totalFileHints: HintCount;
   readonly totalCrossFileHints: HintCount;
 };

@@ -97,25 +97,27 @@ export const priceOrder = flow(
 
 | Rule ID | Category | Enforced Invariant |
 | :--- | :--- | :--- |
-| `TS*` | `tsc` | Zero TypeScript compiler syntactic/semantic diagnostics |
-| `no-type-holes` | `type-safety` | Forbids `any`, `as` casts (except `as const`), `<T>x`, and `!` non-null assertions (`satisfies` allowed) |
+| `TS*` | `tsc` | Zero TypeScript compiler syntactic/semantic diagnostics (cannot be suppressed) |
+| `no-type-holes` | `type-safety` | Forbids `any`, `as` casts (except `as const`), `<T>x`, `!` non-null assertions, and fake type guards `(x): x is T => true` (`satisfies` allowed) |
 | `single-exported-function` | `structure` | Exactly 1 runtime export (function, `flow(...)`, cohesive capability record `as const`, or immutable descriptor like `Codec`/`React.Context`/`Optic`/`ReadonlySet`/`ReadonlyMap`; pure barrels exempt) |
-| `export-requires-satisfies` | `export-satisfies` | Exported capability/descriptor must use `satisfies <Type>` |
+| `export-requires-satisfies` | `export-satisfies` | Exported capability/descriptor must use `satisfies <ConcreteType>` (forbids `satisfies typeof ...` and catch-all `(...args: never[]) => unknown`) |
 | `no-disallowed-top-level` | `structure` | Only imports, types, private functions, Optics, ADT matchers, `fp-ts` typeclass instances, immutable descriptors, and pure/derived immutable constants (`Object.freeze`/`Object.keys`/configured pure constructors) |
-| `no-pipe` | `point-free` | Forbids `pipe(...)` everywhere |
+| `invalid-suppression` | `structure` | Audited inline suppressions must use `// fancy-lint-ignore <rule-id>: <reason>` with a non-empty reason (and cannot suppress `tsc` / `TS*`) |
+| `no-pipe` | `point-free` | Forbids eta-reducible `(x) => pipe(x, ...)` (use `flow(...)`); allows `pipe(value, ...)` for local values, `Do` notation, and generic-first-step chains |
 | `no-nested-flow` | `point-free` | Forbids `flow(...)` nested inside another `flow(...)` |
 | `no-trivial-flow` | `point-free` | Forbids 0-step or 1-step `flow(f)` |
-| `unary-arity-only` | `point-free` | Functions must have arity at most 1 (0-arg pure factories/hooks and unary functions allowed; multi-arg functions must use a named Input/Domain Record, or at most 2–3 curried levels when partially applied) |
+| `unary-arity-only` | `point-free` | Functions must have arity at most 1 (0-arg pure factories/hooks, unary functions, and externally-typed multi-arg library callbacks like `RA.reduce` allowed) |
 | `max-curry-depth` | `point-free` | Forbids curried chains deeper than 3 levels (`a => b => c => d => ...`); collapse into an input record or 2-level `(ctx) => (input)` |
 | `no-inline-lambda` | `point-free` | Forbids complex anonymous lambdas (permits trivial projections, trivial predicates, and lazy thunks in branching combinators) |
-| `no-eta-reducible` | `point-free` | Forbids `x => f(x)` wrappers (exempts method-binding wrappers `x => obj.method(x)`) |
-| `no-block-body` | `declarative-purity` | Forbids imperative `{ ... }` block bodies (permits pure `const`-binding blocks ending in a single `return <expr>;`) |
+| `no-eta-reducible` | `point-free` | Forbids `x => f(x)` wrappers for single-signature unary callees (exempts method-binding wrappers, overloaded functions, and multi-param/rest callees) |
+| `no-block-body` | `declarative-purity` | Forbids imperative `{ ... }` block bodies (permits pure `const`-binding blocks where every `const` is referenced before `return <expr>;`) |
 | `no-imperative-constructs` | `declarative-purity` | Forbids `let`/`var`, `if`, `switch`, `for`, `while`, `try`/`catch`, `throw`, `async`/`await`, `=`, `++`/`--` |
 | `no-mutating-methods` | `declarative-purity` | Forbids `.push`, `.pop`, `.splice`, `.sort`, `.reverse`, `.forEach`, `Object.assign` |
-| `no-ternary` | `branching` | Forbids `? :` ternary expressions |
+| `no-ternary` | `branching` | Forbids nested `? :` ternary expressions (single-level flat ternaries allowed) |
+| `no-nested-bool-match` | `branching` | Forbids nested `B.match` pyramids; use `ts-pattern` tuple/ADT matching instead |
 | `no-nullish-operators` | `branching` | Forbids `?.` and `??` |
 | `ts-pattern-exhaustive` | `branching` | Requires `ts-pattern` `match(...)` chains to end in `.exhaustive()` |
-| `no-nullable-types` | `monad` | Forbids `null`/`undefined` in signatures and type declarations (suggests Discriminated Unions over `null`; `Promise<T \| null>` boundary ports and `O.fromNullable` lifts allowed) |
+| `no-nullable-types` | `monad` | Forbids `null`/`undefined` in signatures, type aliases, and `Option<T \| null>` (allows `void`, `Promise<T \| null>` boundary ports, and `O.fromNullable` lifts/wrappers) |
 | `no-raw-promise` | `monad` | Forbids raw `Promise<T>` in signatures (`Task`/`TaskEither` and `TE.tryCatch` lifts allowed) |
 | `no-nested-spread` | `optic` | Forbids nested object spreads (`{ ...a, b: { ...a.b, c } }`); use `monocle-ts` Optics |
 

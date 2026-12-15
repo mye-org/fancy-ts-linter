@@ -262,9 +262,43 @@ const isAllowedInlineArrow = (n: ts.ArrowFunction | ts.FunctionExpression) =>
   ts.isArrowFunction(n) &&
   (isTrivialProjection(n) || isTrivialPredicate(n) || isLazyBranchThunk(n));
 
-const isNonUnaryArrow = (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression =>
-  (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) &&
-  paramLengthLens.get(n) > 1;
+const isExternalDeclFile = (d: ts.Declaration) =>
+  d.getSourceFile().fileName.includes('node_modules') || d.getSourceFile().isDeclarationFile;
+
+const isMultiParamSig = (sig: ts.Signature) => sig.getParameters().length > 1;
+
+const isExternalMultiParamSig = (sig: ts.Signature) =>
+  isMultiParamSig(sig) &&
+  sig.declaration !== undefined &&
+  isExternalDeclFile(sig.declaration);
+
+const getFirstDeclOfSymbol = (sym: ts.Symbol) => O.chain(RA.head)(liftNullable(sym.declarations));
+
+const isExternalDeclSymbol = flow(getFirstDeclOfSymbol, O.exists(isExternalDeclFile));
+
+const isParentExternalCall = (checker: ts.TypeChecker) => (parent: ts.Node) =>
+  ts.isCallExpression(parent) &&
+  O.exists(isExternalDeclSymbol)(liftNullable(checker.getSymbolAtLocation(parent.expression)));
+
+const matchesExternalCallbackType =
+  ({ checker, node }: { readonly checker: ts.TypeChecker; readonly node: ts.ArrowFunction | ts.FunctionExpression }) =>
+  (ctxType: ts.Type) =>
+    RA.some(isExternalMultiParamSig)(ctxType.getCallSignatures()) ||
+    (O.exists(isParentExternalCall(checker))(liftNullable(node.parent)) &&
+      RA.some(isMultiParamSig)(ctxType.getCallSignatures()));
+
+const isExternalContextualCallback =
+  (checker: ts.TypeChecker) => (n: ts.ArrowFunction | ts.FunctionExpression) =>
+    O.exists(matchesExternalCallbackType({ checker, node: n }))(
+      liftNullable(checker.getContextualType(n)),
+    );
+
+const isNonUnaryArrow =
+  (checker: ts.TypeChecker) =>
+  (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression =>
+    (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) &&
+    paramLengthLens.get(n) > 1 &&
+    !isExternalContextualCallback(checker)(n);
 
 const makeArrowArityError = (ctx: RuleContext) => (n: ts.ArrowFunction | ts.FunctionExpression) => {
   const paramCount = paramLengthLens.get(n);
@@ -273,12 +307,12 @@ const makeArrowArityError = (ctx: RuleContext) => (n: ts.ArrowFunction | ts.Func
     node: n,
     message: `Function must have arity at most 1 (0 or 1 parameter), found ${paramCount} parameter(s).`,
     fixGuidance:
-      'Multiple parameters often indicate a missing domain concept or value object: group cohesive inputs into a named domain record (`(input: <DomainConcept>) => ...`), or separate stable context from domain input with a 2-level curry (`(ctx) => (input) => ...`) when partially applied.',
+      'Multiple parameters often indicate a missing domain concept or value object: group cohesive inputs into a named domain record (`(input: <DomainConcept>) => ...`), or separate stable context from domain input with a 2-level curry (`(ctx) => (input) => ...`) when partially applied. Do NOT wrap unrelated primitives in an anonymous `{ a, b }` bag.',
   });
 };
 
 const checkArrowArity = (ctx: RuleContext) =>
-  flow(RA.filter(isNonUnaryArrow), RA.map(makeArrowArityError(ctx)));
+  flow(RA.filter(isNonUnaryArrow(ctx.checker)), RA.map(makeArrowArityError(ctx)));
 
 const isExprBody = (b: ts.ConciseBody): b is ts.Expression => !ts.isBlock(b);
 
@@ -318,13 +352,17 @@ const makeCurryDepthError = (ctx: RuleContext) => (n: ts.ArrowFunction) => {
 const checkCurryDepth = (ctx: RuleContext) =>
   flow(RA.filter(isOverMaxCurryDepth), RA.map(makeCurryDepthError(ctx)));
 
+const resolveSymAlias = (checker: ts.TypeChecker) => (sym: ts.Symbol) =>
+  (sym.flags & ts.SymbolFlags.Alias) !== 0 ? checker.getAliasedSymbol(sym) : sym;
+
 const isExternalDeclaration = (d: ts.Declaration) =>
   d.getSourceFile().fileName.includes('node_modules') || d.getSourceFile().isDeclarationFile;
 
 const getFirstDeclaration = (sym: ts.Symbol) =>
   O.chain(RA.head)(liftNullable(sym.declarations));
 
-const isExternalSymbol = flow(getFirstDeclaration, O.exists(isExternalDeclaration));
+const isExternalSymbol = (checker: ts.TypeChecker) =>
+  flow(resolveSymAlias(checker), getFirstDeclaration, O.exists(isExternalDeclaration));
 
 const isWithOrWhenCall = (expr: ts.Expression) =>
   ts.isPropertyAccessExpression(expr) &&
@@ -332,8 +370,11 @@ const isWithOrWhenCall = (expr: ts.Expression) =>
 
 const isExemptMultiArgCallee = (ctx: RuleContext) => (call: ts.CallExpression) =>
   ctx.inspector.isFlowCall(call) ||
+  ctx.inspector.isPipeCall(call) ||
   isWithOrWhenCall(call.expression) ||
-  O.exists(isExternalSymbol)(liftNullable(ctx.checker.getSymbolAtLocation(call.expression)));
+  O.exists(isExternalSymbol(ctx.checker))(
+    liftNullable(ctx.checker.getSymbolAtLocation(call.expression)),
+  );
 
 const isForbiddenMultiArgCall = (ctx: RuleContext) => (n: ts.Node): n is ts.CallExpression =>
   ts.isCallExpression(n) && callArgCount(n) > 1 && !isExemptMultiArgCallee(ctx)(n);
@@ -364,10 +405,7 @@ const referencesIdentifier = ({
 }) => RA.some(isIdentifierNamed(name))(collectAstNodes({ sf, root: node }));
 
 const resolveAliasedSymbol = (checker: ts.TypeChecker) => (sym: ts.Symbol) =>
-  B.match(
-    () => sym,
-    () => checker.getAliasedSymbol(sym),
-  )((sym.flags & ts.SymbolFlags.Alias) !== 0);
+  (sym.flags & ts.SymbolFlags.Alias) !== 0 ? checker.getAliasedSymbol(sym) : sym;
 
 const hasModuleSymbolFlag = (sym: ts.Symbol) =>
   (sym.flags & (ts.SymbolFlags.ValueModule | ts.SymbolFlags.NamespaceModule)) !== 0;
@@ -379,6 +417,21 @@ const isNamespaceReceiver = (checker: ts.TypeChecker) => (expr: ts.Expression) =
 
 const isMethodBindingWrapper = (checker: ts.TypeChecker) => (callee: ts.Expression) =>
   ts.isPropertyAccessExpression(callee) && !isNamespaceReceiver(checker)(callee.expression);
+
+const isRestParamSymbol = (param: ts.Symbol) =>
+  param.valueDeclaration !== undefined &&
+  ts.isParameter(param.valueDeclaration) &&
+  param.valueDeclaration.dotDotDotToken !== undefined;
+
+const isSafeSingleUnarySig = (sig: ts.Signature) => {
+  const params = sig.getParameters();
+  return params.length === 1 && !O.exists(isRestParamSymbol)(RA.head(params));
+};
+
+const isSafeEtaCallee = (checker: ts.TypeChecker) => (callee: ts.Expression) => {
+  const sigs = checker.getTypeAtLocation(callee).getCallSignatures();
+  return sigs.length === 1 && O.exists(isSafeSingleUnarySig)(RA.head(sigs));
+};
 
 const isEtaBodyForParam =
   ({
@@ -394,6 +447,7 @@ const isEtaBodyForParam =
     ts.isCallExpression(body) &&
     callArgCount(body) === 1 &&
     !isMethodBindingWrapper(checker)(body.expression) &&
+    isSafeEtaCallee(checker)(body.expression) &&
     O.exists(isIdentifierNamed(paramName))(RA.head(body.arguments)) &&
     !referencesIdentifier({ sf: sourceFile, name: paramName, node: body.expression });
 

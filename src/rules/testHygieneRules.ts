@@ -170,19 +170,14 @@ const isDescribeCallback = (fn: ts.Node) =>
     O.chain(O.fromPredicate(ts.isCallExpression))(O.fromNullable(fn.parent)),
   );
 
+const classifyDeclScopeNode = (cur: ts.Node): O.Option<boolean> =>
+  ts.isFunctionDeclaration(cur) || ts.isMethodDeclaration(cur) ? O.some(false) : O.none;
+
+const classifyNonFileScopeNode = (cur: ts.Node): O.Option<boolean> =>
+  isFunctionCallback(cur) ? O.some(isDescribeCallback(cur)) : classifyDeclScopeNode(cur);
+
 const classifyScopeNode = (cur: ts.Node): O.Option<boolean> =>
-  B.match(
-    () =>
-      B.match(
-        () =>
-          B.match(
-            constant(O.none),
-            constant(O.some(false)),
-          )(ts.isFunctionDeclaration(cur) || ts.isMethodDeclaration(cur)),
-        () => O.some(isDescribeCallback(cur)),
-      )(isFunctionCallback(cur)),
-    constant(O.some(true)),
-  )(ts.isSourceFile(cur));
+  ts.isSourceFile(cur) ? O.some(true) : classifyNonFileScopeNode(cur);
 
 const stepScopeToParent = (cur: ts.Node) =>
   O.match(constant(false), walkParentScope)(O.fromNullable(cur.parent));
@@ -255,21 +250,53 @@ const toNondeterminismError = (ctx: RuleContext) => (n: ts.Node) =>
 const checkNondeterminism = (ctx: RuleContext) =>
   flow(RA.filter(isNondeterministicNode), RA.map(toNondeterminismError(ctx)));
 
+const ASSERTION_HELPER_RE = /^(assert|expect|verify)[A-Z]/;
+
 const isAssertionRoot = (root: string) => {
   const roots: ReadonlyArray<string> = ['expect', 'assert', 'expectTypeOf', 'should'];
-  return RA.elem(S.Eq)(root)(roots);
+  return RA.elem(S.Eq)(root)(roots) || ASSERTION_HELPER_RE.test(root);
 };
 
 const isAssertionName = (name: string) =>
   O.exists(isAssertionRoot)(RA.head(name.split('.')));
 
-const isAssertionCall = (n: ts.Node) =>
+const isDirectAssertionCall = (n: ts.Node) =>
   ts.isCallExpression(n) && O.exists(isAssertionName)(getCalleeName(n.expression));
 
+const isFnDeclWithAssertion = (sf: ts.SourceFile) => (n: ts.Node): O.Option<string> =>
+  ts.isFunctionDeclaration(n) &&
+  n.name !== undefined &&
+  n.body !== undefined &&
+  RA.exists(isDirectAssertionCall)(collectNodes(sf)(n.body))
+    ? O.some(n.name.text)
+    : O.none;
+
+const isHelperDeclWithAssertion = (sf: ts.SourceFile) => (n: ts.Node): O.Option<string> =>
+  ts.isVariableDeclaration(n) &&
+  ts.isIdentifier(n.name) &&
+  n.initializer !== undefined &&
+  isFunctionCallback(n.initializer) &&
+  RA.exists(isDirectAssertionCall)(collectNodes(sf)(n.initializer.body))
+    ? O.some(n.name.text)
+    : isFnDeclWithAssertion(sf)(n);
+
+const collectLocalAssertionHelpers = (ctx: RuleContext): ReadonlySet<string> =>
+  new Set(RA.filterMap(isHelperDeclWithAssertion(ctx.sourceFile))(ctx.nodes));
+
+const isKnownAssertionHelper = (helpers: ReadonlySet<string>) => (name: string) =>
+  helpers.has(name);
+
+const isAssertionCallWithHelpers =
+  (helpers: ReadonlySet<string>) => (n: ts.Node) =>
+    isDirectAssertionCall(n) ||
+    (ts.isCallExpression(n) &&
+      O.exists(isKnownAssertionHelper(helpers))(getCalleeName(n.expression)));
+
 const hasNoAssertions =
-  (sf: ts.SourceFile) => (cb: ts.ArrowFunction | ts.FunctionExpression) =>
+  ({ sf, helpers }: { readonly sf: ts.SourceFile; readonly helpers: ReadonlySet<string> }) =>
+  (cb: ts.ArrowFunction | ts.FunctionExpression) =>
     (ts.isBlock(cb.body) && cb.body.statements.length === 0) ||
-    !RA.exists(isAssertionCall)(collectNodes(sf)(cb.body));
+    !RA.exists(isAssertionCallWithHelpers(helpers))(collectNodes(sf)(cb.body));
 
 const toAssertionlessError = (ctx: RuleContext) => (call: ts.CallExpression) =>
   makeTestError(ctx)({
@@ -278,18 +305,22 @@ const toAssertionlessError = (ctx: RuleContext) => (call: ts.CallExpression) =>
     node: call,
     message: 'Test case has no assertions (`expect`/`assert`) or an empty body.',
     fixGuidance:
-      'Assert the expected domain outcome or state transition, or remove the dead test case.',
+      'Assert the expected domain outcome or state transition (directly or via a custom assertion helper), or remove the dead test case. Do NOT add tautological assertions like `expect(true).toBe(true)`.',
   });
 
-const isAssertionlessTestCall = (sf: ts.SourceFile) => (call: ts.CallExpression) =>
-  O.exists(hasNoAssertions(sf))(getTestCallback(call));
+const isAssertionlessTestCall =
+  ({ sf, helpers }: { readonly sf: ts.SourceFile; readonly helpers: ReadonlySet<string> }) =>
+  (call: ts.CallExpression) =>
+    O.exists(hasNoAssertions({ sf, helpers }))(getTestCallback(call));
 
-const checkAssertionlessTests = (ctx: RuleContext) =>
-  flow(
+const checkAssertionlessTests = (ctx: RuleContext) => {
+  const helpers = collectLocalAssertionHelpers(ctx);
+  return flow(
     RA.filter(isTestCaseCall),
-    RA.filter(isAssertionlessTestCall(ctx.sourceFile)),
+    RA.filter(isAssertionlessTestCall({ sf: ctx.sourceFile, helpers })),
     RA.map(toAssertionlessError(ctx)),
   );
+};
 
 const diagnosticErrorKey = (e: DiagnosticError) => ({
   ruleId: isoRuleId.unwrap(e.ruleId),

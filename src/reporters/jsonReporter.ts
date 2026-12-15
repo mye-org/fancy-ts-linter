@@ -57,11 +57,13 @@ const serializeFileReport = (r: AnalysisReport) => ({
   passed: r.passed,
   summary: {
     errorCount: r.summary.errorCount,
+    suppressionCount: r.summary.suppressionCount,
     hintCount: r.summary.hintCount,
     exportedFunction: orEmptyString(r.summary.exportedFunction),
     exportedSignature: orEmptyString(r.summary.exportedSignature),
   },
   errors: r.errors,
+  suppressions: r.suppressions,
   hints: RA.map(serializeHint)(r.hints),
   typeFlowGraph: {
     nodes: RA.map(serializeNode)(r.typeFlowGraph.nodes),

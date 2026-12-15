@@ -4,6 +4,7 @@ import * as RA from 'fp-ts/lib/ReadonlyArray.js';
 import { Lens } from 'monocle-ts';
 import * as ts from 'typescript';
 import { iso } from 'newtype-ts';
+import { collectAstNodes } from '../compiler/collectAstNodes.js';
 import type { DiagnosticError, RuleContext, DiagnosticMessage, FixGuidance, RuleId } from '../model/report.js';
 
 const isoRuleId = iso<RuleId>();
@@ -25,7 +26,8 @@ type CompErrorInput = {
 
 const makeCompError =
   (ctx: RuleContext) =>
-  ({ ruleId, node, message, fixGuidance }: CompErrorInput): DiagnosticError => ({    ruleId: isoRuleId.wrap(ruleId),
+  ({ ruleId, node, message, fixGuidance }: CompErrorInput): DiagnosticError => ({
+    ruleId: isoRuleId.wrap(ruleId),
     category: 'point-free',
     location: ctx.inspector.getLocation(ctx.sourceFile)(node),
     message: isoDiagMsg.wrap(message),
@@ -33,19 +35,70 @@ const makeCompError =
     fixGuidance: isoFixGuidance.wrap(fixGuidance),
   });
 
-const isPipeCallFromCtx = (ctx: RuleContext) => (n: ts.Node) => ctx.inspector.isPipeCall(n);
+const isIdentifierNamed = (name: string) => (n: ts.Node) =>
+  ts.isIdentifier(n) && n.text === name;
+
+const referencesIdentInNode = (sf: ts.SourceFile) => (name: string) => (node: ts.Node) =>
+  RA.some(isIdentifierNamed(name))(collectAstNodes({ sf, root: node }));
+
+const unwrapParenUp = (node: ts.Node): ts.Node =>
+  node.parent !== undefined &&
+  (ts.isParenthesizedExpression(node.parent) || ts.isSatisfiesExpression(node.parent))
+    ? unwrapParenUp(node.parent)
+    : node;
+
+const isUnaryArrowWrappingBody =
+  (body: ts.Node) =>
+  (parent: ts.Node): parent is ts.ArrowFunction =>
+    ts.isArrowFunction(parent) && parent.body === body && parent.parameters.length === 1;
+
+type PipeParamCheckInput = {
+  readonly sf: ts.SourceFile;
+  readonly firstArgName: string;
+  readonly remainingArgs: ReadonlyArray<ts.Expression>;
+};
+
+const matchesPipeParam =
+  ({ sf, firstArgName, remainingArgs }: PipeParamCheckInput) =>
+  (param: ts.ParameterDeclaration) =>
+    ts.isIdentifier(param.name) &&
+    param.name.text === firstArgName &&
+    !RA.some(referencesIdentInNode(sf)(param.name.text))(remainingArgs);
+
+const hasMatchingArrowParam =
+  (input: PipeParamCheckInput) =>
+  (arrow: ts.ArrowFunction) =>
+    O.exists(matchesPipeParam(input))(RA.head(arrow.parameters));
+
+const checkEtaPipeFirstArg =
+  ({ sf, call }: { readonly sf: ts.SourceFile; readonly call: ts.CallExpression }) =>
+  (firstArg: ts.Identifier) => {
+    const outer = unwrapParenUp(call);
+    const remainingArgs = call.arguments.slice(1);
+    return O.exists(hasMatchingArrowParam({ sf, firstArgName: firstArg.text, remainingArgs }))(
+      O.filter(isUnaryArrowWrappingBody(outer))(O.fromNullable(outer.parent)),
+    );
+  };
+
+const isEtaReduciblePipeCall = (ctx: RuleContext) => (call: ts.CallExpression) =>
+  O.exists(checkEtaPipeFirstArg({ sf: ctx.sourceFile, call }))(
+    O.chain(O.fromPredicate(ts.isIdentifier))(RA.head(call.arguments)),
+  );
+
+const isForbiddenPipeNode = (ctx: RuleContext) => (n: ts.Node) =>
+  ts.isCallExpression(n) && ctx.inspector.isPipeCall(n) && isEtaReduciblePipeCall(ctx)(n);
 
 const toNoPipeError = (ctx: RuleContext) => (n: ts.Node) =>
   makeCompError(ctx)({
     ruleId: 'no-pipe',
     node: n,
-    message: '`pipe(...)` is forbidden; use point-free `flow(...)` composition instead.',
+    message: 'Eta-reducible `(x) => pipe(x, ...)` is forbidden; use point-free `flow(...)` instead.',
     fixGuidance:
-      'Name this domain transformation pipeline as a reusable `const <domainStep> = flow(f, g)` binding and apply it to the input at the call boundary.',
+      'Replace `(x) => pipe(x, f, g)` with `flow(f, g)` (or `f` directly if single-step). Keep `pipe(value, ...)` only for local values, `Do`-notation seeds (`E.Do`/`TE.Do`), or pipelines starting with generic combinators that need a concrete value for type inference.',
   });
 
 const checkNoPipe = (ctx: RuleContext) =>
-  flow(RA.filter(isPipeCallFromCtx(ctx)), RA.map(toNoPipeError(ctx)));
+  flow(RA.filter(isForbiddenPipeNode(ctx)), RA.map(toNoPipeError(ctx)));
 
 const dupParent = (parent: ts.Node) => [parent, parent] as const;
 

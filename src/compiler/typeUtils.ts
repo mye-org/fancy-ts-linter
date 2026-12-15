@@ -183,10 +183,8 @@ const isTsPatternMatchCall = (node: ts.Node) =>
   ts.isPropertyAccessExpression(node.expression) &&
   propAccessNameText.get(node.expression) === 'exhaustive';
 
-const hasVoidFlag = (t: ts.Type) => (t.flags & ts.TypeFlags.Void) !== 0;
-
 const isNullOrUndefinedFlag = (t: ts.Type) =>
-  (t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0 || hasVoidFlag(t);
+  (t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0;
 
 const isContainerName = (name: string) =>
   RA.elem(S.Eq)(name)([
@@ -206,6 +204,9 @@ const isContainerName = (name: string) =>
 const isOptionOrEffectContainer = (t: ts.Type) =>
   O.exists(isContainerName)(getTypeSymbolName(t));
 
+const getAliasTypeArgs = (t: ts.Type): ReadonlyArray<ts.Type> =>
+  t.aliasTypeArguments !== undefined ? t.aliasTypeArguments : RA.empty;
+
 const isUnionType = (t: ts.Type) => t.isUnion();
 
 const readUnionMembers = (t: ts.UnionType) => t.types;
@@ -222,17 +223,17 @@ const foundPair = makeNullablePair('found');
 
 const continuePair = makeNullablePair('continue');
 
+const stepNullableNonContainer = (tail: ReadonlyArray<ts.Type>) => (head: ts.Type) =>
+  isNullOrUndefinedFlag(head)
+    ? foundPair(RA.empty)
+    : continuePair([...tail, ...getUnionMembers(head)]);
+
 const stepNullableHead =
   (tail: ReadonlyArray<ts.Type>) =>
   (head: ts.Type) =>
-    B.match(
-      () =>
-        B.match(
-          () => continuePair([...tail, ...getUnionMembers(head)]),
-          () => foundPair(RA.empty),
-        )(isNullOrUndefinedFlag(head)),
-      () => continuePair(tail),
-    )(isOptionOrEffectContainer(head));
+    isOptionOrEffectContainer(head)
+      ? continuePair([...tail, ...getAliasTypeArgs(head)])
+      : stepNullableNonContainer(tail)(head);
 
 const unfoldNullableStep = (
   queue: ReadonlyArray<ts.Type>,
@@ -259,22 +260,19 @@ const getTypeArgs = (checker: ts.TypeChecker) => (t: ts.Type): ReadonlyArray<ts.
     getTypeArgsFromRef(checker),
   )(O.fromPredicate(isTypeReference)(t));
 
+const stepRawPromiseNonContainer =
+  ({ checker, tail }: { readonly checker: ts.TypeChecker; readonly tail: ReadonlyArray<ts.Type> }) =>
+  (head: ts.Type) =>
+    isPromiseType(head)
+      ? foundPair(RA.empty)
+      : continuePair([...tail, ...getUnionMembers(head), ...getTypeArgs(checker)(head)]);
+
 const stepRawPromiseHead =
   ({ checker, tail }: { readonly checker: ts.TypeChecker; readonly tail: ReadonlyArray<ts.Type> }) =>
   (head: ts.Type) =>
-    B.match(
-      () =>
-        B.match(
-          () =>
-            continuePair([
-              ...tail,
-              ...getUnionMembers(head),
-              ...getTypeArgs(checker)(head),
-            ]),
-          () => foundPair(RA.empty),
-        )(isPromiseType(head)),
-      () => continuePair(tail),
-    )(isOptionOrEffectContainer(head));
+    isOptionOrEffectContainer(head)
+      ? continuePair(tail)
+      : stepRawPromiseNonContainer({ checker, tail })(head);
 
 const unfoldRawPromiseStep =
   (checker: ts.TypeChecker) =>
@@ -370,9 +368,4 @@ const buildInspector = (checker: ts.TypeChecker) => ({
   formatType: formatTypeWith(checker),
 });
 
-const validateChecker = (checker: ts.TypeChecker) => checker;
-
-export const createTypeInspector = flow(
-  validateChecker,
-  buildInspector,
-) satisfies CreateTypeInspector;
+export const createTypeInspector = buildInspector satisfies CreateTypeInspector;

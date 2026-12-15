@@ -32,17 +32,64 @@ const makeBranchError =
     fixGuidance: isoFixGuidance.wrap(fixGuidance),
   });
 
+const dupParentNode = (parent: ts.Node) => [parent, parent] as const;
+
+const stepParentNode = (node: ts.Node) => O.map(dupParentNode)(O.fromNullable(node.parent));
+
+const ancestorsOf = (node: ts.Node) => RA.unfold(node, stepParentNode);
+
+const isNestedTernary = (n: ts.Node): n is ts.ConditionalExpression =>
+  ts.isConditionalExpression(n) && RA.some(ts.isConditionalExpression)(ancestorsOf(n));
+
 const toNoTernaryError = (ctx: RuleContext) => (n: ts.ConditionalExpression) =>
   makeBranchError(ctx)({
     ruleId: 'no-ternary',
     node: n,
-    message: 'Ternary operator `? :` is forbidden.',
+    message: 'Nested ternary operator `? :` is forbidden.',
     fixGuidance:
-      'Consider whether this branch reflects distinct domain states or a domain invariant: model it with a discriminated union + `ts-pattern`, `E.fromPredicate`/`O.fromPredicate`, exhaustive record dispatch, or `B.match`.',
+      'Model multi-way branching as a discriminated union + `ts-pattern` `match(...).exhaustive()` or a lookup record (single-level flat ternaries are allowed; do NOT work around this by nesting `B.match` calls).',
   });
 
 const checkNoTernary = (ctx: RuleContext) =>
-  flow(RA.filter(ts.isConditionalExpression), RA.map(toNoTernaryError(ctx)));
+  flow(RA.filter(isNestedTernary), RA.map(toNoTernaryError(ctx)));
+
+const resolveAliasedSymbol = (checker: ts.TypeChecker) => (sym: ts.Symbol) =>
+  (sym.flags & ts.SymbolFlags.Alias) !== 0 ? checker.getAliasedSymbol(sym) : sym;
+
+const isFpTsBooleanDecl = (d: ts.Declaration) => {
+  const fileName = d.getSourceFile().fileName;
+  return fileName.includes('fp-ts') && fileName.includes('boolean');
+};
+
+const isFpTsBoolMatchSymbol = (checker: ts.TypeChecker) => (sym: ts.Symbol) => {
+  const resolved = resolveAliasedSymbol(checker)(sym);
+  const name = resolved.getName();
+  const isMatchName = name === 'match' || name === 'matchW' || name === 'fold' || name === 'foldW';
+  return (
+    isMatchName &&
+    resolved.declarations !== undefined &&
+    RA.exists(isFpTsBooleanDecl)(resolved.declarations)
+  );
+};
+
+const isBoolMatchCall = (checker: ts.TypeChecker) => (n: ts.Node): n is ts.CallExpression =>
+  ts.isCallExpression(n) &&
+  O.exists(isFpTsBoolMatchSymbol(checker))(liftNullable(checker.getSymbolAtLocation(n.expression)));
+
+const isNestedBoolMatch = (checker: ts.TypeChecker) => (n: ts.Node): n is ts.CallExpression =>
+  isBoolMatchCall(checker)(n) && RA.some(isBoolMatchCall(checker))(ancestorsOf(n));
+
+const toNestedBoolMatchError = (ctx: RuleContext) => (n: ts.CallExpression) =>
+  makeBranchError(ctx)({
+    ruleId: 'no-nested-bool-match',
+    node: n,
+    message: 'Nested boolean `B.match` pyramid is forbidden.',
+    fixGuidance:
+      'Replace nested `B.match` calls with a discriminated union or tuple matching via `ts-pattern` (`match([condA, condB]).with(...).exhaustive()`).',
+  });
+
+const checkNoNestedBoolMatch = (ctx: RuleContext) =>
+  flow(RA.filter(isNestedBoolMatch(ctx.checker)), RA.map(toNestedBoolMatchError(ctx)));
 
 const isOptionalChainNode = (n: ts.Node) =>
   (ts.isPropertyAccessExpression(n) && n.questionDotToken !== undefined) ||
@@ -66,12 +113,6 @@ const toNoNullishError = (ctx: RuleContext) => (n: ts.Node) =>
 
 const checkNoNullishOperators = (ctx: RuleContext) =>
   flow(RA.filter(isNullishOperatorNode), RA.map(toNoNullishError(ctx)));
-
-const resolveAliasedSymbol = (checker: ts.TypeChecker) => (sym: ts.Symbol) =>
-  B.match(
-    () => sym,
-    () => checker.getAliasedSymbol(sym),
-  )((sym.flags & ts.SymbolFlags.Alias) !== 0);
 
 const isTsPatternDecl = (d: ts.Declaration) =>
   d.getSourceFile().fileName.includes('ts-pattern');
@@ -144,12 +185,9 @@ const isNonExhaustiveTsPatternMatch =
 const isOtherwiseTerminal = (terminal: string) => terminal === 'otherwise';
 
 const tsPatternFixGuidance = (n: ts.CallExpression) =>
-  B.match(
-    () =>
-      'Terminate the `ts-pattern` chain with `.exhaustive()` so the compiler verifies all domain cases are covered (or `.otherwise(...)` only for open/non-union types) instead of `.run()`.',
-    () =>
-      'This `match(...)` targets a closed domain union/ADT; handle every domain variant explicitly with `.with(...)` and `.exhaustive()` instead of hiding variants behind `.otherwise(...)`.',
-  )(O.exists(isOtherwiseTerminal)(findTerminalMethod(n)));
+  O.exists(isOtherwiseTerminal)(findTerminalMethod(n))
+    ? 'This `match(...)` targets a closed domain union/ADT; handle every domain variant explicitly with `.with(...)` and `.exhaustive()` instead of hiding variants behind `.otherwise(...)`.'
+    : 'Terminate the `ts-pattern` chain with `.exhaustive()` so the compiler verifies all domain cases are covered (or `.otherwise(...)` only for open/non-union types) instead of `.run()`.';
 
 const toTsPatternExhaustiveError = (ctx: RuleContext) => (n: ts.CallExpression) =>
   makeBranchError(ctx)({
@@ -166,6 +204,7 @@ export const checkBranchingRules = ((ctx: RuleContext): ReadonlyArray<Diagnostic
   const nodes = ctx.nodes;
   return [
     ...checkNoTernary(ctx)(nodes),
+    ...checkNoNestedBoolMatch(ctx)(nodes),
     ...checkNoNullishOperators(ctx)(nodes),
     ...checkTsPatternExhaustive(ctx)(nodes),
   ];

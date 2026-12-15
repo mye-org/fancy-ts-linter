@@ -73,12 +73,25 @@ const formatHintSection = (hints: ReadonlyArray<AgentHint>) =>
     () => '### AI Refactoring & DDD Hints\nNone.',
   )(hints.length === 0);
 
+const formatSuppressionLine = (s: AnalysisReport['suppressions'][number]) =>
+  `- **[${s.ruleId}]** \`L${s.line}\`: ${s.reason}`;
+
+const formatSuppressionSection = (suppressions: AnalysisReport['suppressions']) =>
+  suppressions.length === 0
+    ? ''
+    : `### Audited Suppressions\n${RA.map(formatSuppressionLine)(suppressions).join('\n')}`;
+
 const formatSingleReport = (r: AnalysisReport) => {
   const status = formatReportStatus(r);
   const exported = orNoneLabel(r.summary.exportedFunction);
   const sig = orUnknownLabel(r.summary.exportedSignature);
-  const header = `## [${status}] ${r.filePath}\n- **Exported:** \`${exported}\` :: \`${sig}\`\n- **Errors:** ${r.summary.errorCount} | **Hints:** ${r.summary.hintCount}`;
-  return [header, formatErrorSection(r.errors), formatHintSection(r.hints)].join('\n\n');
+  const header = `## [${status}] ${r.filePath}\n- **Exported:** \`${exported}\` :: \`${sig}\`\n- **Errors:** ${r.summary.errorCount} | **Suppressions:** ${r.summary.suppressionCount} | **Hints:** ${r.summary.hintCount}`;
+  return RA.filter(isNonEmpty)([
+    header,
+    formatErrorSection(r.errors),
+    formatSuppressionSection(r.suppressions),
+    formatHintSection(r.hints),
+  ]).join('\n\n');
 };
 
 const formatNodeEffects = (effects: ReadonlyArray<string>) =>

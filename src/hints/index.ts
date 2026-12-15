@@ -14,6 +14,7 @@ import { detectInferenceHygieneHints } from './inferenceHygieneHint.js';
 import { detectMonadLiftingHints } from './monadLiftingHint.js';
 import { detectOpticsHints } from './opticsHint.js';
 import { detectDddAndArityHints } from './dddDecompositionAndArityHint.js';
+import { detectCapabilityRecordCohesionHints } from './capabilityRecordCohesionHint.js';
 
 export type HintRunner = (ctx: RuleContext) => ReadonlyArray<AgentHint>;
 
@@ -60,6 +61,7 @@ const executeDetectors = (ctx: RuleContext) => {
     detectNewtypeBrandHints,
     detectPatternMatchingDepthHints,
     detectDddAndArityHints,
+    detectCapabilityRecordCohesionHints,
     detectMonadLiftingHints,
     detectOpticsHints,
     detectDeclarativeCombinatorHints,

@@ -17,8 +17,15 @@ export type SymbolName = Newtype<{ readonly SymbolName: unique symbol }, string>
 export type TypeSignature = Newtype<{ readonly TypeSignature: unique symbol }, string>;
 export type ErrorCount = Newtype<{ readonly ErrorCount: unique symbol }, number>;
 export type HintCount = Newtype<{ readonly HintCount: unique symbol }, number>;
+export type SuppressionCount = Newtype<{ readonly SuppressionCount: unique symbol }, number>;
 export type FieldName = Newtype<{ readonly FieldName: unique symbol }, string>;
 export type TypeText = Newtype<{ readonly TypeText: unique symbol }, string>;
+
+export type AppliedSuppression = {
+  readonly ruleId: RuleId;
+  readonly line: LineNumber;
+  readonly reason: string;
+};
 
 export type SourceLocation = {
   readonly line: LineNumber;
@@ -109,6 +116,7 @@ export type TypeFlowGraph = {
 export type AnalysisSummary = {
   readonly errorCount: ErrorCount;
   readonly hintCount: HintCount;
+  readonly suppressionCount: SuppressionCount;
   readonly exportedFunction: O.Option<string>;
   readonly exportedSignature: O.Option<string>;
 };
@@ -118,6 +126,7 @@ export type AnalysisReport = {
   readonly passed: boolean;
   readonly summary: AnalysisSummary;
   readonly errors: ReadonlyArray<DiagnosticError>;
+  readonly suppressions: ReadonlyArray<AppliedSuppression>;
   readonly hints: ReadonlyArray<AgentHint>;
   readonly typeFlowGraph: TypeFlowGraph;
 };
@@ -225,6 +234,7 @@ export type RuleContext = {
 export type ReportInput = {
   readonly filePath: string;
   readonly errors: ReadonlyArray<DiagnosticError>;
+  readonly suppressions: ReadonlyArray<AppliedSuppression>;
   readonly hints: ReadonlyArray<AgentHint>;
   readonly ir: ModuleIR;
 };
@@ -244,10 +254,12 @@ const getBindingSignature = (b: BindingInfo) => isoTypeSignature.unwrap(b.signat
 
 const isoErrorCount = iso<ErrorCount>();
 const isoHintCount = iso<HintCount>();
+const isoSuppressionCount = iso<SuppressionCount>();
 
 const toSummary = (input: ReportInput) => ({
   errorCount: isoErrorCount.wrap(input.errors.length),
   hintCount: isoHintCount.wrap(input.hints.length),
+  suppressionCount: isoSuppressionCount.wrap(input.suppressions.length),
   exportedFunction: O.map(getBindingName)(findExportedBinding(input.ir)),
   exportedSignature: O.map(getBindingSignature)(findExportedBinding(input.ir)),
 });
@@ -268,6 +280,7 @@ const assembleReport = ({
   passed: isoErrorCount.unwrap(summary.errorCount) === 0,
   summary,
   errors: input.errors,
+  suppressions: input.suppressions,
   hints: input.hints,
   typeFlowGraph: input.ir.typeFlowGraph,
 });
